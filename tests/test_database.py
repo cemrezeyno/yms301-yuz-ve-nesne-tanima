@@ -43,6 +43,12 @@ def test_initialize_is_idempotent(db_path: Path) -> None:
     db.initialize_database(db_path)  # ikinci kez hata vermemeli
 
 
+def test_unopenable_database_raises_database_error(tmp_path: Path) -> None:
+    # Bir klasör veritabanı dosyası olarak açılamaz
+    with pytest.raises(db.DatabaseError, match="açılamadı"):
+        db.initialize_database(tmp_path)
+
+
 def test_foreign_keys_enabled(db_path: Path) -> None:
     with db.get_connection(db_path) as connection:
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1

@@ -271,9 +271,9 @@ Yalnızca izni alınmış kişilerin görselleri kullanılır. Test fotoğraflar
 
 Uygulamayı başlatmak için proje ana klasöründe:
 
-streamlit run src/web/app.py
+streamlit run main.py
 
-Tarayıcıda açılan sayfada görsel yüklenir, kenar çubuğundan analiz türü (yüz, nesne veya ikisi) seçilir ve **Analiz et** düğmesine basılır. Sonuçta yüzlerin yeşil, nesnelerin turuncu kutuyla işaretlendiği görsel ve bulunan yüz / nesne tabloları gösterilir. Her analiz veritabanına kaydedilir.
+Tarayıcıda açılan Analiz sayfasında görsel yüklenir, analiz türü (yüz, nesne veya ikisi) seçilir ve **Analiz et** düğmesine basılır. Sonuçta yüzlerin yeşil, nesnelerin turuncu kutuyla işaretlendiği görsel ve bulunan yüz / nesne tabloları gösterilir. Her analiz veritabanına kaydedilir.
 
 Arayüz modüllere doğrudan bağlanmaz; tüm akış `src/core/analysis.py` içindeki `run_analysis()` fonksiyonundadır:
 

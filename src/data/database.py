@@ -145,9 +145,15 @@ def get_connection(
     Hata olursa rollback yapılır ve hata DatabaseError olarak yükseltilir.
     PRAGMA foreign_keys bağlantıya özel olduğu için her bağlantıda açılır.
     """
-    connection = sqlite3.connect(db_path)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        connection = sqlite3.connect(db_path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+    except sqlite3.Error as error:
+        logger.exception("Veritabanına bağlanılamadı: %s", db_path)
+        raise DatabaseError(
+            f"Veritabanı dosyası açılamadı ({db_path}): {error}"
+        ) from error
     try:
         yield connection
         connection.commit()
