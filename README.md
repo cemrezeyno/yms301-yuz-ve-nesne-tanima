@@ -286,6 +286,21 @@ Akışın testleri model dosyası gerektirmez (modeller testte sahte fonksiyonla
 
 python -m pytest tests/test_analysis.py -v
 
+### Uçtan uca testler
+
+`tests/test_end_to_end.py`, sahte fonksiyon kullanmadan gerçek modellerle (YOLO + YuNet) tüm zinciri test eder: görsel → yüz ve nesne tespiti → çizim → veritabanı kaydı → geçmişten geri okuma. Kontrol edilenler:
+
+- `bus.jpg`'de otobüs, en az iki insan ve en az bir yüz bulunması
+- Her yüzün bir insan kutusunun içinde olması (iki modelin tutarlılığı)
+- Ekranda görülen sonuçların veritabanından aynen geri okunması
+- Yalnızca seçilen modülün çalışması ve doğru analiz türüyle kaydedilmesi
+- Boş görselde hatasız, sonuçsuz kayıt
+- Modellerin tekrar yüklenmemesi
+
+Model dosyalarından biri yoksa bu testler atlanır (skipped).
+
+python -m pytest tests/test_end_to_end.py -v
+
 ## Proje Ekibi
 - Zeynep Cemre KELEŞ
 - Melike KAYA
