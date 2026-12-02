@@ -116,7 +116,10 @@ def identify_faces(
         if person_id is None:
             results.append(face)
         else:
-            logger.info("Eşleşme: person_id=%d (benzerlik %.2f)", person_id, score)
+            logger.info(
+                "Eşleşme: person_id=%d (benzerlik %.2f)",
+                person_id, score,
+            )
             results.append(
                 replace(face, name=names[person_id], person_id=person_id)
             )
