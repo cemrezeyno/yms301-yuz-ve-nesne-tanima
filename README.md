@@ -24,6 +24,13 @@ Modül dosyası:
 
 src/core/object_detection.py
 
+Modülün özellikleri:
+
+- Girdi olarak dosya yolu ya da OpenCV biçiminde (BGR) numpy dizisi kabul eder.
+- YOLO modeli yalnızca ilk kullanımda bir kez yüklenir.
+- `draw_objects()` ile tespit edilen nesneler görselin üzerinde kutu ve etiketle (ör. `bus 0.88`) işaretlenir. Yüz kutuları yeşil, nesne kutuları turuncu çizilir.
+- Tüm önemli olaylar (model yükleme, bulunan nesne sayısı, hatalı girdiler) `logging` ile kaydedilir.
+
 ## Kurulum
 
 Ekipte ortak sürüm olarak **Python 3.14** kullanılır. Farklı sürümlerde bağımlılıklar (PyTorch, Ultralytics) sorun çıkarabilir.
@@ -48,12 +55,28 @@ Görsel yolu yerine analiz edilecek herhangi bir görüntünün yolu kullanılab
 
 detect_objects('tests/assets/bus.jpg', min_confidence=0.5)
 
-Fonksiyon, her tespit için label, confidence ve box alanlarını içeren bir liste döndürür.
+Fonksiyon, her tespit için label, confidence ve box alanlarını içeren bir liste döndürür. Nesne bulunamazsa boş liste döner.
+
+Görsel bellekteyse (ör. Streamlit'ten gelen yükleme) doğrudan numpy dizisi verilebilir. Streamlit görseli RGB verdiği için önce BGR'ye çevrilmelidir:
+
+```python
+import cv2
+import numpy as np
+from src.core.object_detection import detect_objects, draw_objects
+
+bgr = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+detections = detect_objects(bgr)
+marked = draw_objects(bgr, detections)  # orijinal görsel değişmez
+```
+
+Desteklenen uzantılar: `.jpg`, `.jpeg`, `.png`, `.bmp`, `.webp` (yüz modülü ve web arayüzüyle aynı).
 
 Hata durumları:
 
 - Görsel ya da model dosyası bulunamazsa `FileNotFoundError` oluşur.
+- Uzantı desteklenmiyorsa `ValueError` oluşur.
 - Dosya geçerli bir görsel değilse (bozuk veya farklı türde dosya) `ValueError` oluşur.
+- Numpy dizisi boşsa ya da 3 kanallı değilse `ValueError` oluşur.
 - `min_confidence` 0 ile 1 arasında değilse `ValueError` oluşur.
 
 ## Testler
@@ -70,9 +93,13 @@ YOLO modülü için uygulanan testler:
 - Test görselinde otobüs ve insan bulunması
 - Kutu koordinatlarının geçerli olması (x1 < x2, y1 < y2, negatif değer yok)
 - Güven eşiği yükseltildiğinde sonuçların filtrelenmesi
+- Dosya yolu ve numpy dizisiyle aynı sonucun alınması
+- Nesne olmayan görselde boş liste dönmesi
 - Görüntü bulunamadığında FileNotFoundError oluşması
-- Geçersiz güven eşiğinde ValueError oluşması
-- Bozuk / görsel olmayan dosyada ValueError oluşması
+- Geçersiz güven eşiğinde, desteklenmeyen uzantıda, bozuk dosyada ve geçersiz dizide ValueError oluşması
+- Büyük harfli uzantıların (ör. `.JPG`) kabul edilmesi
+- Çizimin orijinal görseli değiştirmemesi ve kutuları doğru yere çizmesi
+- Bozuk görselin loglanması
 
 ## Veritabanı Katmanı
 
