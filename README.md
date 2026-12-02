@@ -225,11 +225,11 @@ Her test geçici bir veritabanı kullanır, gerçek `data/project.db` etkilenmez
 - 
 ## Yüz Tanıma Modülü
 
-**Durum:** Yüz tespiti tamamlandı ve veritabanı formatıyla uyumlu. Kişi eşleştirme (SFace) iskeleti hazır, embedding çıkarma ve veritabanına bağlama devam ediyor.
+**Durum:** Yüz tespiti, embedding çıkarma, kişi eşleştirme ve fotoğraftan kişi kaydı tamamlandı; web arayüzüne bağlı.
 
 ### Yöntem
 - Yüz tespiti: OpenCV YuNet (ONNX), `src/core/face_recognition.py`
-- Kişi eşleştirme: OpenCV SFace (ONNX) ve kosinüs benzerliği, `src/core/face_matching.py`
+- Kişi tanıma: OpenCV SFace (ONNX, 128 boyutlu embedding) ve kosinüs benzerliği, `src/core/face_matching.py`
 - Ayrıntılı gerekçe: [docs/face_method.md](docs/face_method.md)
 
 ### Model dosyaları
@@ -244,28 +244,35 @@ curl.exe -L -o models\face_recognition_sface_2021dec.onnx https://github.com/ope
 ### Kullanım
 ```python
 from src.core.face_recognition import analyze
+from src.core.face_matching import enroll_person, identify_faces
+from src.data.database import get_known_face_embeddings
 
-results = analyze("gorsel.jpg")   # dosya yolu veya OpenCV (BGR) numpy dizisi
+faces = analyze("gorsel.jpg")      # yalnızca tespit (dosya yolu veya BGR numpy)
+person_id = enroll_person("Ad Soyad", bgr_image)   # tek yüzlü fotoğraftan kayıt
+results = identify_faces(bgr_image, get_known_face_embeddings())
 for face in results:
-    print(face.box, face.name, face.confidence)
-    print(face.to_dict())  # {"person_id": None, "confidence": ..., "box": [x1, y1, x2, y2]}
+    print(face.name, face.person_id, face.to_dict())
 ```
 
 - `FaceResult.box` biçimi `(x, y, genişlik, yükseklik)`, `to_dict()` ise veritabanının beklediği `[x1, y1, x2, y2]` biçimini üretir.
-- Şimdilik `name` hep "Bilinmeyen kişi", `person_id` `None`.
+- Kayıtlı kişi eşleşirse `name` ve `person_id` dolar, eşleşmezse "Bilinmeyen kişi" ve `None` kalır.
 - Dosya yoksa `FileNotFoundError`, geçersiz uzantı veya bozuk görselde `ValueError` oluşur.
+
+### Web'den kişi ekleme
+`streamlit run main.py` ile uygulamayı açın. **Kişiler** sayfasında açık izin kutusunu işaretleyip isteğe bağlı olarak tek yüzlü bir fotoğraf yükleyin. Fotoğraf varsa yalnızca yüz embedding'i kaydedilir (fotoğraf saklanmaz); fotoğrafsız eklenen kişi tanınmaz. Aynı yüz ikinci kez kaydedilmez ("Bu yüz zaten kayıtlı"), görselde 0 ya da birden fazla yüz varsa kayıt reddedilir.
 
 ### Testler
 ```powershell
 python -m pytest tests/test_face_recognition.py tests/test_face_matching.py -v
 ```
-Testler `models/` içindeki ONNX dosyalarına ihtiyaç duyar. Tüm testler Python 3.14.6 ile çalıştırılmıştır. Python 3.15'te bazı paketlerin hazır sürümü olmadığı için 3.14 önerilir.
+Testler `models/` içindeki ONNX dosyalarına ihtiyaç duyar. Tüm testler Python 3.14.6 ile çalıştırılmıştır. Python 3.15'te bazı paketlerin hazır sürümü olmadığı için 3.14 önerilir. Gereksinimlerde `opencv-python<5` kullanılır.
 
-### Önemli bulgu
-YuNet çok büyük görsellerde (örn. 2048 px) güven skorunu düşürüyor. Bu yüzden görselin uzun kenarı yaklaşık 640 piksele küçültülüp tespit yapılıyor, kutular orijinal boyuta geri ölçekleniyor.
+### Önemli bulgular
+- YuNet çok büyük görsellerde (örn. 2048 px) güven skorunu düşürüyor. Bu yüzden görselin uzun kenarı yaklaşık 640 piksele küçültülüp tespit yapılıyor, kutular orijinal boyuta geri ölçekleniyor.
+- Eşleşme eşiği (kosinüs 0.363) OpenCV'nin önerisidir. Aynı kişinin iki fotoğrafında 0.67 ölçüldü; farklı kişiler için eşik henüz gerçek veriyle doğrulanmadı. Çok benzeyen iki kişi yanlışlıkla "zaten kayıtlı" sayılabilir.
 
 ### Veri güvenliği
-Yalnızca izni alınmış kişilerin görselleri kullanılır. Test fotoğrafları ve biyometrik veriler depoya eklenmez.
+Yalnızca izni alınmış kişilerin görselleri kullanılır. Fotoğraflar depoya eklenmez ve saklanmaz, yalnızca embedding tutulur. Biyometrik veri ve `data/*.db` dosyası Git'e girmez.
 
 ## Web Uygulaması ve Ortak Analiz Akışı
 
