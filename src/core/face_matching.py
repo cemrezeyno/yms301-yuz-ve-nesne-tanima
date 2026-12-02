@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from src.core.face_recognition import FaceResult, detect_faces
+from src.data.database import DATABASE_PATH, add_person
 
 logger = logging.getLogger(__name__)
 
@@ -116,3 +117,23 @@ def identify_faces(
                 replace(face, name=names[person_id], person_id=person_id)
             )
     return results
+
+
+def enroll_person(
+    name: str,
+    image: np.ndarray,
+    db_path: Path = DATABASE_PATH,
+) -> int:
+    """Görseldeki tek yüzün embedding'ini çıkarıp kişiyi kaydeder.
+
+    Ham fotoğraf saklanmaz, yalnızca embedding. person_id döndürür.
+    """
+    faces = detect_faces(image)
+    if len(faces) != 1:
+        raise ValueError(
+            f"Kayıt için görselde tam 1 yüz olmalı, {len(faces)} bulundu."
+        )
+    embedding = extract_embedding(image, faces[0])
+    person_id = add_person(name, face_embedding=embedding, db_path=db_path)
+    logger.info("Kişi kaydedildi: person_id=%d", person_id)
+    return person_id
