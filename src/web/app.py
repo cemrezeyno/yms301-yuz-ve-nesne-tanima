@@ -36,6 +36,7 @@ from src.core.analysis import (  # noqa: E402
     AnalysisOutput,
     run_analysis,
 )
+from src.core.face_matching import enroll_person  # noqa: E402
 from src.data import database  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -419,12 +420,33 @@ def render_persons_page() -> None:
     _render_person_actions(persons, db_path)
 
 
+def add_person_from_form(
+    name: str,
+    photo_bytes: bytes | None,
+    photo_name: str | None,
+    db_path: Path,
+) -> int:
+    """Kişiyi ekler. Fotoğraf varsa yüz embedding'i de kaydedilir.
+
+    Hatalar ValueError / ImageValidationError / DatabaseError olarak yükselir.
+    """
+    if photo_bytes is None:
+        return database.add_person(name, db_path=db_path)
+    image = load_image(photo_bytes, photo_name or "foto.jpg")
+    bgr = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+    return enroll_person(name, bgr, db_path=db_path)
+
+
 def _render_add_person_form(db_path: Path) -> None:
     with st.form("add_person", clear_on_submit=True):
         st.subheader("Yeni kişi ekle")
         name = st.text_input("Ad Soyad")
         consent = st.checkbox(
             "Bu kişiden yüz tanıma için açık izin alındı."
+        )
+        photo = st.file_uploader(
+            "Yüz fotoğrafı (isteğe bağlı, tek yüzlü)",
+            type=sorted(ALLOWED_EXTENSIONS),
         )
         submitted = st.form_submit_button("Kişiyi ekle")
 
@@ -434,15 +456,24 @@ def _render_add_person_form(db_path: Path) -> None:
         st.error("İzin alınmadan kişi eklenemez.")
         return
     try:
-        database.add_person(name, db_path=db_path)
-    except ValueError as error:
+        add_person_from_form(
+            name,
+            photo.getvalue() if photo is not None else None,
+            photo.name if photo is not None else None,
+            db_path,
+        )
+    except (ValueError, ImageValidationError) as error:
         st.error(str(error))
         return
     except database.DatabaseError as error:
         st.error(f"Kişi eklenemedi: {error}")
         return
     st.success(f"{name.strip()} eklendi.")
-    st.caption("Yüz örneği, yüz tanıma modülü bağlandığında eklenecek.")
+    if photo is None:
+        st.caption(
+            "Fotoğraf eklenmediği için bu kişi tanınmaz. "
+            "Tanıma için fotoğrafla yeniden ekleyin."
+        )
 
 
 def _render_person_actions(persons: list[dict[str, Any]],
