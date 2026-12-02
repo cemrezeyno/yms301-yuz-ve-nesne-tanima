@@ -442,3 +442,189 @@ def test_delete_analysis_cascades(db_path: Path) -> None:
             "SELECT COUNT(*) FROM object_results").fetchone()[0]
     assert count == 0
     assert not db.delete_analysis(analysis_id, db_path=db_path)
+
+
+# ---------------------------- 6. hafta: arama -----------------------------
+
+@pytest.fixture
+def named_analyses(db_path: Path) -> Path:
+    for name in ("sinif_1.jpg", "SINIF_2.png", "sokak.jpg", "100%_net.jpg"):
+        db.save_analysis(name, "object", db_path=db_path)
+    return db_path
+
+
+def _names(history: list[dict]) -> set[str]:
+    return {item["image_name"] for item in history}
+
+
+def test_history_search_by_image_name(named_analyses: Path) -> None:
+    history = db.get_analysis_history(image_query="sinif",
+                                      db_path=named_analyses)
+    # Büyük/küçük harf fark etmez
+    assert _names(history) == {"sinif_1.jpg", "SINIF_2.png"}
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("%", {"100%_net.jpg"}),        # % joker değil, düz karakter
+    ("_", {"sinif_1.jpg", "SINIF_2.png", "100%_net.jpg"}),
+    ("f_1", {"sinif_1.jpg"}),       # _ tek karakter yerine geçmez
+])
+def test_history_search_treats_wildcards_as_text(
+    named_analyses: Path, query: str, expected: set[str]
+) -> None:
+    history = db.get_analysis_history(image_query=query,
+                                      db_path=named_analyses)
+    assert _names(history) == expected
+
+
+@pytest.mark.parametrize("query", [None, "", "   "])
+def test_history_empty_search_returns_all(named_analyses: Path,
+                                          query) -> None:
+    history = db.get_analysis_history(image_query=query,
+                                      db_path=named_analyses)
+    assert len(history) == 4
+
+
+def test_history_search_combines_with_type_filter(db_path: Path) -> None:
+    db.save_analysis("sinif.jpg", "face", db_path=db_path)
+    db.save_analysis("sinif.jpg", "object", db_path=db_path)
+    history = db.get_analysis_history(
+        analysis_type="face", image_query="sinif", db_path=db_path)
+    assert [h["analysis_type"] for h in history] == ["face"]
+
+
+def test_history_search_is_safe_from_sql_injection(
+        named_analyses: Path) -> None:
+    history = db.get_analysis_history(
+        image_query="'; DROP TABLE analyses; --", db_path=named_analyses)
+    assert history == []
+    assert len(db.get_analysis_history(db_path=named_analyses)) == 4
+
+
+# ---------------------------- 6. hafta: istatistik ------------------------
+
+def test_statistics_on_empty_database(db_path: Path) -> None:
+    stats = db.get_statistics(db_path=db_path)
+    assert stats["total"] == stats["success"] == stats["failed"] == 0
+    assert stats["by_type"] == {"face": 0, "object": 0, "both": 0}
+    assert stats["faces"] == stats["objects"] == 0
+    assert stats["top_labels"] == [] and stats["top_persons"] == []
+
+
+def test_statistics_counts(db_path: Path) -> None:
+    ayse = db.add_person("Ayşe", db_path=db_path)
+    ali = db.add_person("Ali", db_path=db_path)
+    db.save_analysis(
+        "1.jpg", "both",
+        face_results=[
+            {"person_id": ayse, "confidence": 0.9, "box": _box()},
+            {"person_id": None, "confidence": 0.8, "box": _box()},
+        ],
+        object_results=[
+            {"label": "person", "confidence": 0.9, "box": _box()},
+            {"label": "bus", "confidence": 0.8, "box": _box()},
+        ],
+        db_path=db_path,
+    )
+    db.save_analysis(
+        "2.jpg", "face",
+        face_results=[
+            {"person_id": ayse, "confidence": 0.9, "box": _box()},
+            {"person_id": ali, "confidence": 0.9, "box": _box()},
+        ],
+        db_path=db_path,
+    )
+    db.save_analysis(
+        "3.jpg", "object",
+        object_results=[{"label": "person", "confidence": 0.7,
+                         "box": _box()}],
+        db_path=db_path,
+    )
+    db.save_failed_analysis("4.png", "object", "Bozuk", db_path=db_path)
+
+    stats = db.get_statistics(db_path=db_path)
+    assert (stats["total"], stats["success"], stats["failed"]) == (4, 3, 1)
+    assert stats["by_type"] == {"face": 1, "object": 2, "both": 1}
+    assert (stats["faces"], stats["unknown_faces"]) == (4, 1)
+    assert stats["objects"] == 3
+    assert stats["top_labels"] == [{"label": "person", "count": 2},
+                                   {"label": "bus", "count": 1}]
+    assert stats["top_persons"] == [{"name": "Ayşe", "count": 2},
+                                    {"name": "Ali", "count": 1}]
+
+
+def test_statistics_top_n_limits_lists(db_path: Path) -> None:
+    db.save_analysis(
+        "1.jpg", "object",
+        object_results=[{"label": label, "confidence": 0.5, "box": _box()}
+                        for label in ("a", "b", "c")],
+        db_path=db_path,
+    )
+    stats = db.get_statistics(top_n=2, db_path=db_path)
+    assert len(stats["top_labels"]) == 2
+
+
+def test_statistics_rejects_bad_top_n(db_path: Path) -> None:
+    with pytest.raises(ValueError):
+        db.get_statistics(top_n=0, db_path=db_path)
+
+
+def test_deleted_person_counts_as_unknown_in_statistics(
+        db_path: Path) -> None:
+    person_id = db.add_person("Ayşe", db_path=db_path)
+    db.save_analysis(
+        "1.jpg", "face",
+        face_results=[{"person_id": person_id, "confidence": 0.9,
+                       "box": _box()}],
+        db_path=db_path,
+    )
+    db.delete_person(person_id, db_path=db_path)
+    stats = db.get_statistics(db_path=db_path)
+    assert stats["unknown_faces"] == 1
+    assert stats["top_persons"] == []
+
+
+# ---------------------------- 6. hafta: bütünlük ve verimlilik ------------
+
+def test_many_results_saved_in_one_transaction(db_path: Path) -> None:
+    objects = [{"label": "person", "confidence": 0.5,
+                "box": _box(i, i, i + 10, i + 10)} for i in range(500)]
+    analysis_id = db.save_analysis("kalabalik.jpg", "object",
+                                   object_results=objects, db_path=db_path)
+    details = db.get_analysis_details(analysis_id, db_path=db_path)
+    assert details is not None and len(details["objects"]) == 500
+
+
+def test_one_bad_result_among_many_saves_nothing(db_path: Path) -> None:
+    objects = [{"label": "person", "confidence": 0.5, "box": _box()}] * 50
+    objects.append({"label": "bus", "confidence": 2.0, "box": _box()})
+    with pytest.raises(ValueError):
+        db.save_analysis("a.jpg", "object", object_results=objects,
+                         db_path=db_path)
+    assert db.get_statistics(db_path=db_path)["objects"] == 0
+
+
+@pytest.mark.parametrize("table, index", [
+    ("face_results", "idx_face_analysis"),
+    ("object_results", "idx_object_analysis"),
+])
+def test_result_lookups_use_index(db_path: Path, table: str,
+                                  index: str) -> None:
+    """Analiz ayrıntısı okunurken tüm tablo taranmamalı."""
+    with db.get_connection(db_path) as connection:
+        plan = " ".join(
+            row["detail"] for row in connection.execute(
+                f"EXPLAIN QUERY PLAN SELECT * FROM {table} "
+                "WHERE analysis_id = ?", (1,)
+            )
+        )
+    assert index in plan
+
+
+def test_history_survives_database_reopen(tmp_path: Path) -> None:
+    """Kayıtlar bağlantı kapatılıp açılınca da durur (kalıcılık)."""
+    path = tmp_path / "kalici.db"
+    db.initialize_database(path)
+    db.save_analysis("a.jpg", "object", db_path=path)
+    db.initialize_database(path)  # uygulama yeniden başlatıldı
+    assert len(db.get_analysis_history(db_path=path)) == 1
