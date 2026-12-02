@@ -4,13 +4,16 @@
 - Analiz: görsel yükleme, doğrulama, önizleme ve analiz türü seçimi.
   "Analiz et" düğmesi src/core/analysis.py içindeki ortak analiz akışını
   çalıştırır; işaretli görsel ve sonuç tabloları gösterilir.
-- Geçmiş: veritabanındaki analizlerin listesi ve ayrıntıları
-- Kişiler: izinli kişilerin eklenmesi ve yönetimi
+- Geçmiş: özet istatistikler, arama ve filtreleme, CSV indirme ve
+  seçilen analizin ayrıntıları
+- Kişiler: izinli kişilerin fotoğraftan kaydı (yalnızca yüz embedding'i
+  saklanır, fotoğraf saklanmaz) ve yönetimi
 
 Çalıştırma (proje kök dizininde):
     streamlit run main.py
 """
 
+import csv
 import io
 import logging
 import os
@@ -29,8 +32,9 @@ if str(PROJECT_ROOT) not in sys.path:
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import streamlit as st  # noqa: E402
-from PIL import Image, UnidentifiedImageError  # noqa: E402
+from PIL import Image  # noqa: E402
 
+from src.core import face_matching  # noqa: E402
 from src.core.analysis import (  # noqa: E402
     AnalysisError,
     AnalysisOutput,
@@ -87,6 +91,11 @@ def load_image(data: bytes, filename: str) -> Image.Image:
 
     Boş, çok büyük, desteklenmeyen uzantılı veya bozuk dosyalarda
     ImageValidationError fırlatır.
+
+    Görsel OpenCV ile çözülür (yüz ve nesne modülleriyle aynı). Pillow'un
+    Image.open fonksiyonu kullanılmaz: ultralytics yüklendiğinde bu
+    fonksiyonu değiştirir ve tanımadığı dosyada çalışma anında paket
+    kurmaya çalışır; kurulamazsa uygulama çöker.
     """
     validate_extension(filename)
 
@@ -98,22 +107,16 @@ def load_image(data: bytes, filename: str) -> Image.Image:
         )
 
     try:
-        # verify() bozuk dosyaları yakalar ama görseli kullanılamaz bırakır,
-        # bu yüzden doğrulamadan sonra görsel yeniden açılır.
-        with Image.open(io.BytesIO(data)) as probe:
-            probe.verify()
-        image = Image.open(io.BytesIO(data))
-        image.load()
-    except (UnidentifiedImageError, OSError, SyntaxError) as error:
+        bgr = cv2.imdecode(np.frombuffer(data, dtype=np.uint8),
+                           cv2.IMREAD_COLOR)
+    except cv2.error as error:
         logger.warning("Bozuk görsel yüklendi: %s (%s)", filename, error)
-        raise ImageValidationError(
-            "Görsel okunamadı. Dosya bozuk olabilir."
-        ) from error
+        bgr = None
+    if bgr is None or bgr.size == 0:
+        logger.warning("Bozuk görsel yüklendi: %s", filename)
+        raise ImageValidationError("Görsel okunamadı. Dosya bozuk olabilir.")
 
-    if image.width == 0 or image.height == 0:
-        raise ImageValidationError("Görselin boyutu geçersiz.")
-
-    return image.convert("RGB")
+    return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
 
 
 # --------------------------------------------------------------------------
@@ -178,6 +181,88 @@ def person_rows(persons: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def history_csv(rows: list[dict[str, Any]]) -> bytes:
+    """Geçmiş tablosunu Excel'in Türkçe ayarlarıyla açılan CSV'ye çevirir.
+
+    Ayraç noktalı virgüldür ve dosya BOM ile başlar; böylece Excel hem
+    sütunları hem Türkçe karakterleri doğru gösterir.
+    """
+    buffer = io.StringIO()
+    if rows:
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0]),
+                                delimiter=";")
+        writer.writeheader()
+        writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def summary_text(stats: dict[str, Any]) -> str:
+    """En sık bulunan nesneleri ve tanınan kişileri tek satırda yazar."""
+    parts = []
+    if stats["top_labels"]:
+        labels = ", ".join(f"{item['label']} ({item['count']})"
+                           for item in stats["top_labels"])
+        parts.append(f"En sık nesneler: {labels}")
+    if stats["top_persons"]:
+        persons = ", ".join(f"{item['name']} ({item['count']})"
+                            for item in stats["top_persons"])
+        parts.append(f"En sık tanınan kişiler: {persons}")
+    return "  •  ".join(parts)
+
+
+def image_to_bgr(image: Image.Image) -> np.ndarray:
+    """PIL (RGB) görseli modüllerin beklediği OpenCV (BGR) dizisine çevirir."""
+    return cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+
+
+def update_face_sample(person_id: int, image_bgr: np.ndarray,
+                       db_path: Path) -> None:
+    """Kayıtlı bir kişinin yüz örneğini fotoğraftan ekler veya günceller.
+
+    Fotoğrafta tam bir yüz olmalı ve bu yüz başka bir kişiye kayıtlı
+    olmamalı. Fotoğraf saklanmaz, yalnızca embedding kaydedilir.
+
+    Hatalar:
+        ValueError: Yüz sayısı 1 değilse, yüz başkasına kayıtlıysa veya
+            kişi bulunamazsa.
+        FileNotFoundError: Yüz modeli dosyası yoksa.
+    """
+    faces = face_matching.detect_faces(image_bgr)
+    if len(faces) != 1:
+        raise ValueError(
+            f"Fotoğrafta tam 1 yüz olmalı, {len(faces)} bulundu."
+        )
+    embedding = face_matching.extract_embedding(image_bgr, faces[0])
+
+    known = database.get_known_face_embeddings(db_path)
+    others = [person for person in known if person["person_id"] != person_id]
+    match_id, _ = face_matching.find_best_match(
+        embedding, {person["person_id"]: person["embedding"]
+                    for person in others}
+    )
+    if match_id is not None:
+        name = next(person["name"] for person in others
+                    if person["person_id"] == match_id)
+        raise ValueError(f"Bu yüz başka bir kişiye kayıtlı: {name}")
+
+    if not database.set_face_embedding(person_id, embedding, db_path=db_path):
+        raise ValueError("Kişi bulunamadı. Silinmiş olabilir.")
+    logger.info("Yüz örneği güncellendi (person_id=%d)", person_id)
+
+
+def face_error_message(error: Exception) -> str:
+    """Yüz işlemindeki hatayı kullanıcıya gösterilecek metne çevirir."""
+    if isinstance(error, FileNotFoundError):
+        return ("Yüz modeli bulunamadı. models/ klasöründeki ONNX "
+                "dosyalarını README'deki adımlarla indirin.")
+    if isinstance(error, cv2.error):
+        return "Fotoğraftaki yüz işlenemedi. Başka bir fotoğraf deneyin."
+    return str(error)
+
+
+FACE_ERRORS = (ValueError, FileNotFoundError, cv2.error)
+
+
 @st.cache_resource(show_spinner=False)
 def _initialize_database_once(db_path: str) -> None:
     """Veritabanını uygulama boyunca yalnızca bir kez hazırlar."""
@@ -225,7 +310,7 @@ def render_analysis_page() -> None:
         st.error(str(error))
         return
 
-    st.image(image, caption=uploaded_file.name, use_container_width=True)
+    st.image(image, caption=uploaded_file.name, width="stretch")
     st.caption(
         f"Boyut: {image.width} × {image.height} piksel  •  "
         f"Dosya: {uploaded_file.size / 1024:.0f} KB"
@@ -235,7 +320,7 @@ def render_analysis_page() -> None:
         logger.info(
             "Analiz istendi: %s (%s)", uploaded_file.name, analysis_type
         )
-        image_bgr = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+        image_bgr = image_to_bgr(image)
         try:
             with st.spinner("Analiz ediliyor..."):
                 output = run_analysis(
@@ -256,7 +341,7 @@ def render_results(output: AnalysisOutput) -> None:
     st.image(
         marked_rgb,
         caption="Analiz sonucu (yüzler yeşil, nesneler turuncu)",
-        use_container_width=True,
+        width="stretch",
     )
 
     if output.analysis_type in ("face", "both"):
@@ -271,7 +356,7 @@ def render_results(output: AnalysisOutput) -> None:
                     }
                     for face in output.faces
                 ],
-                use_container_width=True,
+                width="stretch",
             )
         else:
             st.info("Görselde yüz bulunamadı.")
@@ -290,7 +375,7 @@ def render_results(output: AnalysisOutput) -> None:
                     }
                     for item in output.objects
                 ],
-                use_container_width=True,
+                width="stretch",
             )
         else:
             st.info("Görselde nesne bulunamadı.")
@@ -304,14 +389,28 @@ def render_results(output: AnalysisOutput) -> None:
 # --------------------------------------------------------------------------
 
 def render_history_page() -> None:
-    """Analiz geçmişini, seçilen analizin ayrıntılarını ve silmeyi çizer."""
+    """Özet istatistikleri, filtrelenmiş geçmişi ve seçilen analizi çizer."""
     st.header("Analiz geçmişi")
     db_path = get_db_path()
 
-    filter_col, limit_col = st.columns([2, 1])
-    filter_label = filter_col.selectbox("Tür", options=list(HISTORY_FILTERS))
+    try:
+        stats = database.get_statistics(db_path=db_path)
+    except database.DatabaseError as error:
+        st.error(f"Geçmiş okunamadı: {error}")
+        return
+    if stats["total"] == 0:
+        st.info("Henüz kayıtlı analiz yok.")
+        return
+    _render_statistics(stats)
+
+    type_col, search_col, limit_col = st.columns([2, 2, 1])
+    filter_label = type_col.selectbox("Tür", options=list(HISTORY_FILTERS),
+                                      key="history_type")
+    image_query = search_col.text_input("Görsel adında ara",
+                                        key="history_search")
     limit = limit_col.number_input(
-        "Gösterilecek kayıt", min_value=10, max_value=500, value=50, step=10
+        "Kayıt sayısı", min_value=10, max_value=500, value=50, step=10,
+        key="history_limit",
     )
 
     analysis_type = HISTORY_FILTERS[filter_label]
@@ -319,6 +418,7 @@ def render_history_page() -> None:
         analyses = database.get_analysis_history(
             limit=int(limit),
             analysis_type=analysis_type,  # type: ignore[arg-type]
+            image_query=image_query,
             db_path=db_path,
         )
     except database.DatabaseError as error:
@@ -326,19 +426,38 @@ def render_history_page() -> None:
         return
 
     if not analyses:
-        st.info("Henüz kayıtlı analiz yok.")
+        st.info("Seçilen filtrelere uyan analiz yok.")
         return
 
-    st.dataframe(history_rows(analyses), hide_index=True,
-                 use_container_width=True)
+    rows = history_rows(analyses)
+    st.dataframe(rows, hide_index=True, width="stretch")
+    st.download_button(
+        "Tabloyu CSV olarak indir",
+        data=history_csv(rows),
+        file_name="analiz_gecmisi.csv",
+        mime="text/csv",
+        key="history_csv",
+    )
 
     options = {
         f"#{item['analysis_id']} – {item['image_name']}": item["analysis_id"]
         for item in analyses
     }
     selected = st.selectbox("Ayrıntısını görmek istediğiniz analiz",
-                            options=list(options))
+                            options=list(options), key="history_selected")
     _render_analysis_details(options[selected], db_path)
+
+
+def _render_statistics(stats: dict[str, Any]) -> None:
+    total_col, failed_col, face_col, object_col = st.columns(4)
+    total_col.metric("Analiz", stats["total"])
+    failed_col.metric("Hatalı", stats["failed"])
+    face_col.metric("Bulunan yüz", stats["faces"],
+                    help=f"{stats['unknown_faces']} tanesi bilinmeyen kişi")
+    object_col.metric("Bulunan nesne", stats["objects"])
+    summary = summary_text(stats)
+    if summary:
+        st.caption(summary)
 
 
 def _render_analysis_details(analysis_id: int, db_path: Path) -> None:
@@ -364,7 +483,7 @@ def _render_analysis_details(analysis_id: int, db_path: Path) -> None:
                      f"{face['x1']}, {face['y1']}, {face['x2']}, {face['y2']}"}
                 for face in details["faces"]
             ],
-            hide_index=True, use_container_width=True,
+            hide_index=True, width="stretch",
         )
     if details["objects"]:
         st.subheader(f"Nesneler ({len(details['objects'])})")
@@ -376,7 +495,7 @@ def _render_analysis_details(analysis_id: int, db_path: Path) -> None:
                      f"{obj['x1']}, {obj['y1']}, {obj['x2']}, {obj['y2']}"}
                 for obj in details["objects"]
             ],
-            hide_index=True, use_container_width=True,
+            hide_index=True, width="stretch",
         )
     if (details["status"] == "success" and not details["faces"]
             and not details["objects"]):
@@ -416,7 +535,7 @@ def render_persons_page() -> None:
         return
 
     st.dataframe(person_rows(persons), hide_index=True,
-                 use_container_width=True)
+                 width="stretch")
     _render_person_actions(persons, db_path)
 
 
@@ -428,26 +547,34 @@ def add_person_from_form(
 ) -> int:
     """Kişiyi ekler. Fotoğraf varsa yüz embedding'i de kaydedilir.
 
-    Hatalar ValueError / ImageValidationError / DatabaseError olarak yükselir.
+    Fotoğraf saklanmaz, yalnızca embedding. Hatalar ValueError,
+    ImageValidationError, FileNotFoundError (yüz modeli yoksa),
+    cv2.error veya DatabaseError olarak yükselir.
     """
+    if not name.strip():
+        raise ValueError("Kişi adı boş olamaz.")
     if photo_bytes is None:
         return database.add_person(name, db_path=db_path)
     image = load_image(photo_bytes, photo_name or "foto.jpg")
-    bgr = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
-    return enroll_person(name, bgr, db_path=db_path)
+    return enroll_person(name, image_to_bgr(image), db_path=db_path)
 
 
 def _render_add_person_form(db_path: Path) -> None:
     with st.form("add_person", clear_on_submit=True):
         st.subheader("Yeni kişi ekle")
-        name = st.text_input("Ad Soyad")
-        consent = st.checkbox(
-            "Bu kişiden yüz tanıma için açık izin alındı."
-        )
+        name = st.text_input("Ad Soyad", key="enroll_name")
         photo = st.file_uploader(
-            "Yüz fotoğrafı (isteğe bağlı, tek yüzlü)",
+            "Yüz fotoğrafı (isteğe bağlı, yalnızca bu kişinin yüzü "
+            "görünmeli)",
             type=sorted(ALLOWED_EXTENSIONS),
+            key="enroll_photo",
         )
+        consent = st.checkbox(
+            "Bu kişiden yüz tanıma için açık izin alındı.",
+            key="enroll_consent",
+        )
+        st.caption("Fotoğraf saklanmaz; yalnızca yüzün sayısal özelliği "
+                   "(embedding) kaydedilir.")
         submitted = st.form_submit_button("Kişiyi ekle")
 
     if not submitted:
@@ -455,15 +582,20 @@ def _render_add_person_form(db_path: Path) -> None:
     if not consent:
         st.error("İzin alınmadan kişi eklenemez.")
         return
+
     try:
-        add_person_from_form(
-            name,
-            photo.getvalue() if photo is not None else None,
-            photo.name if photo is not None else None,
-            db_path,
-        )
-    except (ValueError, ImageValidationError) as error:
+        with st.spinner("Kaydediliyor..."):
+            add_person_from_form(
+                name,
+                photo.getvalue() if photo is not None else None,
+                photo.name if photo is not None else None,
+                db_path,
+            )
+    except ImageValidationError as error:
         st.error(str(error))
+        return
+    except FACE_ERRORS as error:
+        st.error(face_error_message(error))
         return
     except database.DatabaseError as error:
         st.error(f"Kişi eklenemedi: {error}")
@@ -471,8 +603,8 @@ def _render_add_person_form(db_path: Path) -> None:
     st.success(f"{name.strip()} eklendi.")
     if photo is None:
         st.caption(
-            "Fotoğraf eklenmediği için bu kişi tanınmaz. "
-            "Tanıma için fotoğrafla yeniden ekleyin."
+            "Fotoğraf eklenmediği için bu kişi henüz tanınmaz. Aşağıdaki "
+            "Kişi işlemleri bölümünden yüz örneği ekleyebilirsiniz."
         )
 
 
@@ -501,6 +633,8 @@ def _render_person_actions(persons: list[dict[str, Any]],
             database.clear_face_embedding(person_id, db_path=db_path)
             st.rerun()
 
+        _render_face_sample_update(person, db_path)
+
         confirm = st.checkbox(
             "Bu kişiyi ve yüz örneğini kalıcı olarak silmek istiyorum",
             key=f"confirm_delete_person_{person_id}",
@@ -511,6 +645,31 @@ def _render_person_actions(persons: list[dict[str, Any]],
             st.rerun()
     except database.DatabaseError as error:
         st.error(f"İşlem yapılamadı: {error}")
+
+
+def _render_face_sample_update(person: dict[str, Any],
+                               db_path: Path) -> None:
+    person_id = person["person_id"]
+    action = "güncelle" if person["has_face_embedding"] else "ekle"
+    photo = st.file_uploader(
+        f"Yüz örneğini {action}",
+        type=sorted(ALLOWED_EXTENSIONS),
+        key=f"face_sample_{person_id}",
+    )
+    if not st.button("Yüz örneğini kaydet", disabled=photo is None,
+                     key=f"save_face_{person_id}") or photo is None:
+        return
+    try:
+        image = load_image(photo.getvalue(), photo.name)
+        with st.spinner("Yüz işleniyor..."):
+            update_face_sample(person_id, image_to_bgr(image), db_path)
+    except ImageValidationError as error:
+        st.error(str(error))
+        return
+    except FACE_ERRORS as error:
+        st.error(face_error_message(error))
+        return
+    st.success("Yüz örneği kaydedildi.")
 
 
 # --------------------------------------------------------------------------
