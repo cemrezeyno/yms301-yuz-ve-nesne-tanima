@@ -171,17 +171,19 @@ def draw_objects(image: np.ndarray, detections: list[dict]) -> np.ndarray:
         top = y1 - text_h - baseline - 4
         if top < 0:
             top = y1
+        # Sağ kenardan taşan etiket sola kaydırılır
+        left = max(0, min(x1, width - text_w - 4))
         cv2.rectangle(
             output,
-            (x1, top),
-            (x1 + text_w + 4, top + text_h + baseline + 4),
+            (left, top),
+            (left + text_w + 4, top + text_h + baseline + 4),
             BOX_COLOR,
             cv2.FILLED,
         )
         cv2.putText(
             output,
             text,
-            (x1 + 2, top + text_h + 2),
+            (left + 2, top + text_h + 2),
             cv2.FONT_HERSHEY_SIMPLEX,
             font_scale,
             TEXT_COLOR,

@@ -1,7 +1,9 @@
 """Streamlit web arayüzü.
 
 Üç sayfadan oluşur:
-- Analiz: görsel yükleme, doğrulama, önizleme ve analiz türü seçimi
+- Analiz: görsel yükleme, doğrulama, önizleme ve analiz türü seçimi.
+  "Analiz et" düğmesi src/core/analysis.py içindeki ortak analiz akışını
+  çalıştırır; işaretli görsel ve sonuç tabloları gösterilir.
 - Geçmiş: veritabanındaki analizlerin listesi ve ayrıntıları
 - Kişiler: izinli kişilerin eklenmesi ve yönetimi
 
@@ -12,14 +14,29 @@
 import io
 import logging
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import streamlit as st
-from PIL import Image, UnidentifiedImageError
+# app.py doğrudan çalıştırılırsa ("streamlit run src/web/app.py") yalnızca
+# src/web klasörü sys.path'e eklenir; src paketini bulabilmek için proje
+# kökü eklenir. main.py ile çalıştırmada bu satırlar etkisizdir.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data import database
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import streamlit as st  # noqa: E402
+from PIL import Image, UnidentifiedImageError  # noqa: E402
+
+from src.core.analysis import (  # noqa: E402
+    AnalysisError,
+    AnalysisOutput,
+    run_analysis,
+)
+from src.data import database  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -217,13 +234,68 @@ def render_analysis_page() -> None:
         logger.info(
             "Analiz istendi: %s (%s)", uploaded_file.name, analysis_type
         )
-        # TODO (5. hafta): yüz ve nesne modüllerini burada çağır,
-        # sonuçları çiz ve database.save_analysis() ile kaydet.
-        st.warning(
-            "Yüz ve nesne modülleri henüz bağlanmadı. Bağlandığında "
-            "analiz sonuçları burada görünecek ve Geçmiş sayfasına "
-            "kaydedilecek."
-        )
+        image_bgr = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+        try:
+            with st.spinner("Analiz ediliyor..."):
+                output = run_analysis(
+                    image_bgr,
+                    uploaded_file.name,
+                    analysis_type,
+                    db_path=get_db_path(),
+                )
+        except AnalysisError as error:
+            st.error(str(error))
+            return
+        render_results(output)
+
+
+def render_results(output: AnalysisOutput) -> None:
+    """İşaretli görseli ve bulunan yüz / nesne sonuçlarını gösterir."""
+    marked_rgb = cv2.cvtColor(output.marked_image, cv2.COLOR_BGR2RGB)
+    st.image(
+        marked_rgb,
+        caption="Analiz sonucu (yüzler yeşil, nesneler turuncu)",
+        use_container_width=True,
+    )
+
+    if output.analysis_type in ("face", "both"):
+        st.subheader(f"Yüzler ({len(output.faces)})")
+        if output.faces:
+            st.dataframe(
+                [
+                    {
+                        "Kişi": face.name,
+                        "Güven": round(face.confidence, 2),
+                        "Kutu (x1, y1, x2, y2)": str(face.box_xyxy()),
+                    }
+                    for face in output.faces
+                ],
+                use_container_width=True,
+            )
+        else:
+            st.info("Görselde yüz bulunamadı.")
+
+    if output.analysis_type in ("object", "both"):
+        st.subheader(f"Nesneler ({len(output.objects)})")
+        if output.objects:
+            st.dataframe(
+                [
+                    {
+                        "Nesne": item["label"],
+                        "Güven": round(item["confidence"], 2),
+                        "Kutu (x1, y1, x2, y2)": str(
+                            [round(value) for value in item["box"]]
+                        ),
+                    }
+                    for item in output.objects
+                ],
+                use_container_width=True,
+            )
+        else:
+            st.info("Görselde nesne bulunamadı.")
+
+    if output.analysis_id is not None:
+        st.success(f"Analiz kaydedildi (kayıt no: {output.analysis_id}).")
 
 
 # --------------------------------------------------------------------------
