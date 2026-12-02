@@ -24,6 +24,13 @@ Modül dosyası:
 
 src/core/object_detection.py
 
+Modülün özellikleri:
+
+- Girdi olarak dosya yolu ya da OpenCV biçiminde (BGR) numpy dizisi kabul eder.
+- YOLO modeli yalnızca ilk kullanımda bir kez yüklenir.
+- `draw_objects()` ile tespit edilen nesneler görselin üzerinde kutu ve etiketle (ör. `bus 0.88`) işaretlenir. Yüz kutuları yeşil, nesne kutuları turuncu çizilir.
+- Tüm önemli olaylar (model yükleme, bulunan nesne sayısı, hatalı girdiler) `logging` ile kaydedilir.
+
 ## Kurulum
 
 Ekipte ortak sürüm olarak **Python 3.14** kullanılır. Farklı sürümlerde bağımlılıklar (PyTorch, Ultralytics) sorun çıkarabilir.
@@ -48,12 +55,28 @@ Görsel yolu yerine analiz edilecek herhangi bir görüntünün yolu kullanılab
 
 detect_objects('tests/assets/bus.jpg', min_confidence=0.5)
 
-Fonksiyon, her tespit için label, confidence ve box alanlarını içeren bir liste döndürür.
+Fonksiyon, her tespit için label, confidence ve box alanlarını içeren bir liste döndürür. Nesne bulunamazsa boş liste döner.
+
+Görsel bellekteyse (ör. Streamlit'ten gelen yükleme) doğrudan numpy dizisi verilebilir. Streamlit görseli RGB verdiği için önce BGR'ye çevrilmelidir:
+
+```python
+import cv2
+import numpy as np
+from src.core.object_detection import detect_objects, draw_objects
+
+bgr = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+detections = detect_objects(bgr)
+marked = draw_objects(bgr, detections)  # orijinal görsel değişmez
+```
+
+Desteklenen uzantılar: `.jpg`, `.jpeg`, `.png`, `.bmp`, `.webp` (yüz modülü ve web arayüzüyle aynı).
 
 Hata durumları:
 
 - Görsel ya da model dosyası bulunamazsa `FileNotFoundError` oluşur.
+- Uzantı desteklenmiyorsa `ValueError` oluşur.
 - Dosya geçerli bir görsel değilse (bozuk veya farklı türde dosya) `ValueError` oluşur.
+- Numpy dizisi boşsa ya da 3 kanallı değilse `ValueError` oluşur.
 - `min_confidence` 0 ile 1 arasında değilse `ValueError` oluşur.
 
 ## Testler
@@ -70,9 +93,13 @@ YOLO modülü için uygulanan testler:
 - Test görselinde otobüs ve insan bulunması
 - Kutu koordinatlarının geçerli olması (x1 < x2, y1 < y2, negatif değer yok)
 - Güven eşiği yükseltildiğinde sonuçların filtrelenmesi
+- Dosya yolu ve numpy dizisiyle aynı sonucun alınması
+- Nesne olmayan görselde boş liste dönmesi
 - Görüntü bulunamadığında FileNotFoundError oluşması
-- Geçersiz güven eşiğinde ValueError oluşması
-- Bozuk / görsel olmayan dosyada ValueError oluşması
+- Geçersiz güven eşiğinde, desteklenmeyen uzantıda, bozuk dosyada ve geçersiz dizide ValueError oluşması
+- Büyük harfli uzantıların (ör. `.JPG`) kabul edilmesi
+- Çizimin orijinal görseli değiştirmemesi ve kutuları doğru yere çizmesi
+- Bozuk görselin loglanması
 
 ## Veritabanı Katmanı
 
@@ -198,23 +225,44 @@ Her test geçici bir veritabanı kullanır, gerçek `data/project.db` etkilenmez
 - 
 ## Yüz Tanıma Modülü
 
-**Durum:** Yöntem araştırması ve yüz tespiti denemesi tamamlandı. Modül dosyası (`src/core/face_recognition.py`) henüz yazılmadı, planlanan çalışma devam ediyor.
+**Durum:** Yüz tespiti tamamlandı ve veritabanı formatıyla uyumlu. Kişi eşleştirme (SFace) iskeleti hazır, embedding çıkarma ve veritabanına bağlama devam ediyor.
 
 ### Yöntem
-- Yüz tespiti: OpenCV YuNet (ONNX)
-- Yüz tanıma: OpenCV SFace (planlanan)
+- Yüz tespiti: OpenCV YuNet (ONNX), `src/core/face_recognition.py`
+- Kişi eşleştirme: OpenCV SFace (ONNX) ve kosinüs benzerliği, `src/core/face_matching.py`
 - Ayrıntılı gerekçe: [docs/face_method.md](docs/face_method.md)
 
-### Model dosyası
+### Model dosyaları
 Model dosyaları depoya eklenmez. `models/` klasörüne elle indirilir:
 
 ```powershell
 mkdir models
 curl.exe -L -o models\face_detection_yunet_2023mar.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+curl.exe -L -o models\face_recognition_sface_2021dec.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
 ```
 
+### Kullanım
+```python
+from src.core.face_recognition import analyze
+
+results = analyze("gorsel.jpg")   # dosya yolu veya OpenCV (BGR) numpy dizisi
+for face in results:
+    print(face.box, face.name, face.confidence)
+    print(face.to_dict())  # {"person_id": None, "confidence": ..., "box": [x1, y1, x2, y2]}
+```
+
+- `FaceResult.box` biçimi `(x, y, genişlik, yükseklik)`, `to_dict()` ise veritabanının beklediği `[x1, y1, x2, y2]` biçimini üretir.
+- Şimdilik `name` hep "Bilinmeyen kişi", `person_id` `None`.
+- Dosya yoksa `FileNotFoundError`, geçersiz uzantı veya bozuk görselde `ValueError` oluşur.
+
+### Testler
+```powershell
+python -m pytest tests/test_face_recognition.py tests/test_face_matching.py -v
+```
+Testler `models/` içindeki ONNX dosyalarına ihtiyaç duyar. Tüm testler Python 3.14.6 ile çalıştırılmıştır. Python 3.15'te bazı paketlerin hazır sürümü olmadığı için 3.14 önerilir.
+
 ### Önemli bulgu
-YuNet çok büyük görsellerde (örn. 2048 px) güven skorunu düşürüyor. Bu yüzden görselin uzun kenarı yaklaşık 640 piksele küçültülüp tespit yapılacak, kutular orijinal boyuta geri ölçeklenecek.
+YuNet çok büyük görsellerde (örn. 2048 px) güven skorunu düşürüyor. Bu yüzden görselin uzun kenarı yaklaşık 640 piksele küçültülüp tespit yapılıyor, kutular orijinal boyuta geri ölçekleniyor.
 
 ### Veri güvenliği
 Yalnızca izni alınmış kişilerin görselleri kullanılır. Test fotoğrafları ve biyometrik veriler depoya eklenmez.
