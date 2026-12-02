@@ -570,12 +570,24 @@ def save_failed_analysis(
 # Sorgulama işlemleri
 # --------------------------------------------------------------------------
 
+def _escape_like(text: str) -> str:
+    """LIKE sorgusunda %, _ ve \\ karakterlerini düz metin yapar."""
+    return (
+        text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+
+
 def get_analysis_history(
     limit: int = 50,
     analysis_type: AnalysisType | None = None,
+    image_query: str | None = None,
     db_path: Path = DATABASE_PATH,
 ) -> list[dict[str, Any]]:
-    """Analiz geçmişini en yeniden eskiye, sonuç sayılarıyla döndürür."""
+    """Analiz geçmişini en yeniden eskiye, sonuç sayılarıyla döndürür.
+
+    image_query verilirse yalnızca görsel adında bu metni (büyük/küçük
+    harf duyarsız) içeren analizler döner.
+    """
     if limit <= 0:
         raise ValueError("limit pozitif olmalı.")
 
@@ -587,12 +599,18 @@ def get_analysis_history(
                  WHERE o.analysis_id = a.analysis_id) AS object_count
         FROM analyses a
     """
+    conditions: list[str] = []
     params: list[Any] = []
     if analysis_type is not None:
         if analysis_type not in VALID_ANALYSIS_TYPES:
             raise ValueError(f"Geçersiz analiz türü: {analysis_type}")
-        query += " WHERE a.analysis_type = ?"
+        conditions.append("a.analysis_type = ?")
         params.append(analysis_type)
+    if image_query and image_query.strip():
+        conditions.append("a.image_name LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(image_query.strip())}%")
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY a.created_at DESC, a.analysis_id DESC LIMIT ?"
     params.append(limit)
 
@@ -639,6 +657,79 @@ def get_analysis_details(
     result["faces"] = [dict(row) for row in faces]
     result["objects"] = [dict(row) for row in objects]
     return result
+
+
+def get_statistics(
+    top_n: int = 5, db_path: Path = DATABASE_PATH
+) -> dict[str, Any]:
+    """Geçmiş ekranı için özet sayıları döndürür.
+
+    Dönen sözlük:
+        total, success, failed: analiz sayıları
+        by_type: {"face": n, "object": n, "both": n}
+        faces, unknown_faces, objects: bulunan toplam sonuç sayıları
+        top_labels: en sık bulunan nesneler [{"label", "count"}]
+        top_persons: en sık tanınan kişiler [{"name", "count"}]
+    """
+    if top_n <= 0:
+        raise ValueError("top_n pozitif olmalı.")
+
+    with get_connection(db_path) as connection:
+        totals = connection.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(status = 'success'), 0) AS success,
+                   COALESCE(SUM(status = 'failed'), 0) AS failed
+            FROM analyses
+            """
+        ).fetchone()
+        by_type = {
+            row["analysis_type"]: row["count"]
+            for row in connection.execute(
+                """
+                SELECT analysis_type, COUNT(*) AS count
+                FROM analyses GROUP BY analysis_type
+                """
+            )
+        }
+        faces = connection.execute(
+            """
+            SELECT COUNT(*) AS faces,
+                   COALESCE(SUM(person_id IS NULL), 0) AS unknown_faces
+            FROM face_results
+            """
+        ).fetchone()
+        objects = connection.execute(
+            "SELECT COUNT(*) FROM object_results"
+        ).fetchone()[0]
+        top_labels = connection.execute(
+            """
+            SELECT label, COUNT(*) AS count FROM object_results
+            GROUP BY label ORDER BY count DESC, label LIMIT ?
+            """,
+            (top_n,),
+        ).fetchall()
+        top_persons = connection.execute(
+            """
+            SELECT p.name AS name, COUNT(*) AS count
+            FROM face_results f JOIN persons p ON p.person_id = f.person_id
+            GROUP BY f.person_id ORDER BY count DESC, p.name LIMIT ?
+            """,
+            (top_n,),
+        ).fetchall()
+
+    return {
+        "total": totals["total"],
+        "success": totals["success"],
+        "failed": totals["failed"],
+        "by_type": {kind: by_type.get(kind, 0)
+                    for kind in ("face", "object", "both")},
+        "faces": faces["faces"],
+        "unknown_faces": faces["unknown_faces"],
+        "objects": objects,
+        "top_labels": [dict(row) for row in top_labels],
+        "top_persons": [dict(row) for row in top_persons],
+    }
 
 
 def delete_analysis(analysis_id: int, db_path: Path = DATABASE_PATH) -> bool:

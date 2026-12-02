@@ -5,10 +5,120 @@ Bu proje, Python ve görüntü işleme teknikleri kullanılarak geliştirilen bi
 ## Proje Hakkında
 Sistem, kullanıcı tarafından verilen görüntüleri analiz ederek görüntü içerisindeki yüzleri ve belirlenen nesneleri tespit etmeyi ve tanımayı amaçlamaktadır. Proje kapsamında görüntü işleme, yüz tanıma ve nesne tespiti yöntemleri kullanılacaktır.
 
-## Kullanılacak Teknolojiler
-- Python
-- OpenCV
-- Görüntü işleme
+## Hızlı Başlangıç
+
+Aşağıdaki adımlar Windows PowerShell içindir ve proje ana klasöründe çalıştırılır. Ekipte ortak sürüm **Python 3.14**'tür.
+
+**1. Depoyu indirin ve sanal ortamı kurun**
+
+```powershell
+git clone https://github.com/cemrezeyno/yms301-yuz-ve-nesne-tanima.git
+cd yms301-yuz-ve-nesne-tanima
+py -3.14 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+`Activate.ps1` çalışmazsa önce `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` komutunu çalıştırın. `ultralytics` paketi PyTorch'u da kurduğu için ilk kurulum uzun sürebilir.
+
+**2. Model dosyalarını indirin**
+
+Model dosyaları büyük olduğu için depoda yoktur (`.gitignore`). PowerShell'de `curl` değil `curl.exe` yazılmalıdır:
+
+```powershell
+mkdir models
+curl.exe -L -o models\face_detection_yunet_2023mar.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+curl.exe -L -o models\face_recognition_sface_2021dec.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+curl.exe -L -o yolo26n.pt https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
+```
+
+| Dosya | Konum | Boyut (bayt) |
+|---|---|---|
+| `face_detection_yunet_2023mar.onnx` | `models/` | 232 589 |
+| `face_recognition_sface_2021dec.onnx` | `models/` | 38 696 353 |
+| `yolo26n.pt` | proje ana klasörü | 5 544 453 |
+
+**3. Uygulamayı çalıştırın**
+
+```powershell
+streamlit run main.py
+```
+
+Tarayıcıda `http://localhost:8501` açılır. Veritabanı (`data/project.db`) ilk açılışta otomatik oluşturulur. Kapatmak için terminalde `Ctrl+C`.
+
+**4. Testleri çalıştırın**
+
+```powershell
+python -m pytest
+```
+
+Model dosyaları yoksa modele ihtiyaç duyan testler hata vermez, atlanır (skipped).
+
+## Mimari
+
+Her bileşen ayrı bir dosyadadır. `main.py` yalnızca uygulamayı başlatır; arayüz modüllere doğrudan bağlanmaz, ortak akış `src/core/analysis.py` üzerinden yürür. Veritabanına yalnızca `src/data/database.py` erişir.
+
+```mermaid
+flowchart LR
+    U([Kullanıcı]) --> M[main.py]
+    M --> W[Web arayüzü<br/>src/web/app.py]
+    W -->|Analiz et| A[Ortak analiz akışı<br/>src/core/analysis.py]
+    A --> F[Yüz tespiti<br/>face_recognition.py<br/>YuNet]
+    A --> FM[Kişi eşleştirme<br/>face_matching.py<br/>SFace]
+    A --> O[Nesne tespiti<br/>object_detection.py<br/>YOLO]
+    W -->|Kişi ekle| FM
+    A -->|kaydet| D[Veritabanı katmanı<br/>src/data/database.py]
+    FM -->|kayıtlı yüzler| D
+    W -->|Geçmiş, Kişiler| D
+    D <--> DB[(SQLite<br/>data/project.db)]
+```
+
+```
+yms301-yuz-ve-nesne-tanima/
+├── main.py                     # Giriş noktası (yalnızca başlatır)
+├── src/
+│   ├── core/
+│   │   ├── analysis.py         # Ortak analiz akışı
+│   │   ├── face_recognition.py # Yüz tespiti (YuNet)
+│   │   ├── face_matching.py    # Yüz embedding ve kişi eşleştirme (SFace)
+│   │   └── object_detection.py # Nesne tespiti (YOLO)
+│   ├── data/
+│   │   └── database.py         # SQLite veritabanı katmanı
+│   └── web/
+│       └── app.py              # Streamlit arayüzü (Analiz, Geçmiş, Kişiler)
+├── tests/                      # pytest testleri ve test görseli
+├── docs/                       # Yöntem notları ve ekran görüntüleri
+├── models/                     # ONNX yüz modelleri (depoda yok)
+└── data/                       # project.db (çalışınca oluşur, depoda yok)
+```
+
+**Bir analizin yolu:** Kullanıcı görsel yükler → `app.py` dosyayı doğrular (uzantı, boyut, bozuk dosya) → `run_analysis()` seçilen türe göre yüzleri bulup kayıtlı kişilerle eşleştirir ve/veya nesneleri tespit eder → kutular görselin kopyasına çizilir → sonuçlar tek işlemde veritabanına yazılır → ekranda işaretli görsel ve tablolar gösterilir. Hata olursa analiz "başarısız" olarak kaydedilir ve kullanıcıya anlaşılır bir mesaj gösterilir.
+
+**Verimlilik:** Modeller yalnızca ilk kullanımda bir kez yüklenir; veritabanı uygulama açılışında bir kez hazırlanır; sonuç tablolarında analiz numarasına göre indeks vardır.
+
+**Gizlilik:** Yalnızca izni alınmış kişiler eklenir. Kişi fotoğrafları saklanmaz, yalnızca yüz embedding'i kaydedilir; kişi silinince embedding'i de silinir. Veritabanı, model dosyaları ve sanal ortam depoya eklenmez.
+
+## Ekran Görüntüleri
+
+**Analiz:** Yüzler yeşil, nesneler turuncu kutuyla işaretlenir; altında yüz ve nesne tabloları gösterilir.
+
+![Analiz sonucu](docs/images/analiz.png)
+
+**Geçmiş:** Özet sayılar, en sık bulunan nesneler ve tanınan kişiler, filtre, arama, CSV indirme ve analiz ayrıntıları.
+
+![Analiz geçmişi](docs/images/gecmis.png)
+
+**Kişiler:** Ad, isteğe bağlı yüz fotoğrafı ve izin onayıyla kişi ekleme; aktif/pasif yapma, yüz örneği ekleme ve silme.
+
+![Kişiler](docs/images/kisiler.png)
+
+## Kullanılan Teknolojiler
+- Python 3.14
+- Streamlit (web arayüzü)
+- OpenCV: YuNet (yüz tespiti) ve SFace (yüz tanıma)
+- Ultralytics YOLO (nesne tespiti)
+- SQLite (veritabanı)
+- pytest (testler)
 
 ## YOLO Nesne Tespiti Modülü
 
@@ -190,14 +300,17 @@ Ondalıklı koordinatlar kayıt sırasında tam sayıya yuvarlanır.
 | Fonksiyon | Görevi |
 |---|---|
 | `initialize_database()` | Tablolar yoksa oluşturur |
-| `add_person(name)` | Kişi ekler, `person_id` döndürür |
+| `add_person(name, face_embedding=None)` | Kişi ekler, `person_id` döndürür |
 | `get_person(person_id)` | Kişiyi getirir, yoksa `None` |
 | `list_persons(only_active=True)` | Kişileri ada göre sıralı listeler |
 | `set_person_active(person_id, is_active)` | Kişiyi silmeden pasif/aktif yapar |
 | `delete_person(person_id)` | Kişiyi tamamen siler (izin geri çekildiğinde) |
 | `save_analysis(image_name, analysis_type, face_results, object_results)` | Başarılı analizi sonuçlarıyla kaydeder, `analysis_id` döndürür |
 | `save_failed_analysis(image_name, analysis_type, error_message)` | Başarısız analizi hata mesajıyla kaydeder |
-| `get_analysis_history(limit=50, analysis_type=None)` | Geçmişi en yeniden eskiye, yüz/nesne sayılarıyla getirir |
+| `set_face_embedding()`, `get_face_embedding()`, `clear_face_embedding()` | Kişinin yüz embedding'ini kaydeder, okur, siler |
+| `get_known_face_embeddings()` | Eşleştirme için aktif ve embedding'i olan kişileri getirir |
+| `get_analysis_history(limit=50, analysis_type=None, image_query=None)` | Geçmişi en yeniden eskiye, yüz/nesne sayılarıyla getirir; görsel adına göre aranabilir |
+| `get_statistics(top_n=5)` | Toplam/hatalı analiz, bulunan yüz/nesne sayıları, en sık nesneler ve tanınan kişiler |
 | `get_analysis_details(analysis_id)` | Tek bir analizin tüm sonuçlarını getirir |
 | `delete_analysis(analysis_id)` | Analizi ve sonuçlarını siler |
 
@@ -211,18 +324,25 @@ pytest tests/test_database.py -v
 ```
 
 Her test geçici bir veritabanı kullanır, gerçek `data/project.db` etkilenmez.
-30 test şunları kontrol eder:
+66 test şunları kontrol eder:
 
-- tabloların oluşması ve yabancı anahtarların açık olması,
-- kişi ekleme, listeleme, pasif yapma ve silme,
+- tabloların oluşması, yabancı anahtarların açık olması, açılamayan dosyada anlaşılır hata,
+- kişi ekleme, listeleme, pasif yapma ve silme; yüz embedding'inin kaydı, boyut kontrolü ve gizlenmesi,
 - yüz ve nesne sonuçlarıyla analiz kaydı,
 - kutunun liste veya sözlük olarak verilebilmesi ve ondalıklı değerlerin yuvarlanması,
-- hatalı girdilerin reddedilmesi (geçersiz tür, skor, etiket, kutu),
-- hatalı kayıtta tüm işlemin geri alınması,
-- eski tablo yapısındaki veritabanının fark edilmesi,
-- geçmişin sırası, sayıları ve filtreleri,
+- hatalı girdilerin reddedilmesi (geçersiz tür, skor, etiket, kutu, embedding),
+- hatalı kayıtta tüm işlemin geri alınması (500 sonuçluk kayıtta tek hatalı sonuç dahil),
+- eski tablo yapısındaki veritabanının fark edilmesi ve güncellenmesi,
+- geçmişin sırası, sayıları, filtreleri ve görsel adına göre arama (`%` ve `_` düz karakter sayılır, SQL enjeksiyonuna karşı güvenli),
+- istatistiklerin doğruluğu (silinen kişinin yüzleri "Bilinmeyen kişi" sayılır),
+- sonuç sorgularının indeks kullanması ve kayıtların yeniden açılışta korunması,
 - analiz silinince sonuçların da silinmesi.
-- 
+
+### Web arayüzündeki veritabanı ekranları
+
+- **Geçmiş:** Üstte özet sayılar (analiz, hatalı, bulunan yüz ve nesne) ve en sık bulunan nesneler/tanınan kişiler. Türe göre filtre, görsel adında arama, tabloyu Excel'de açılan CSV olarak indirme ve seçilen analizin ayrıntıları.
+- **Kişiler:** Ad, yüz fotoğrafı ve izin onayıyla kişi ekleme. Fotoğraf saklanmaz, yalnızca yüz embedding'i kaydedilir. Fotoğrafta tam bir yüz olmalı ve bu yüz başka birine kayıtlı olmamalıdır. Kayıtlı kişinin yüz örneği sonradan eklenebilir, güncellenebilir veya silinebilir.
+
 ## Yüz Tanıma Modülü
 
 **Durum:** Yüz tespiti, embedding çıkarma, kişi eşleştirme ve fotoğraftan kişi kaydı tamamlandı; web arayüzüne bağlı.
@@ -284,7 +404,7 @@ Tarayıcıda açılan Analiz sayfasında görsel yüklenir, analiz türü (yüz,
 
 Arayüz modüllere doğrudan bağlanmaz; tüm akış `src/core/analysis.py` içindeki `run_analysis()` fonksiyonundadır:
 
-1. Seçilen türe göre `face_recognition.analyze()` ve/veya `object_detection.detect_objects()` çalıştırılır.
+1. Seçilen türe göre `face_matching.identify_faces()` (yüz tespiti ve kayıtlı kişilerle eşleştirme) ve/veya `object_detection.detect_objects()` çalıştırılır.
 2. Kutular `draw_faces()` ve `draw_objects()` ile görselin kopyasına çizilir.
 3. Sonuçlar `database.save_analysis()` ile tek işlemde kaydedilir.
 4. Bir modül hata verirse analiz `save_failed_analysis()` ile "başarısız" olarak kaydedilir ve kullanıcıya anlaşılır bir hata mesajı gösterilir.
@@ -307,6 +427,23 @@ python -m pytest tests/test_analysis.py -v
 Model dosyalarından biri yoksa bu testler atlanır (skipped).
 
 python -m pytest tests/test_end_to_end.py -v
+
+### Arayüz uçtan uca testleri
+
+`tests/test_ui_end_to_end.py`, kullanıcının ekranda yaptığı işlemleri gerçek modellerle baştan sona dener (Streamlit AppTest ile, tarayıcı açmadan):
+
+- Görsel yükleyip **Analiz et**'e basınca sonuç tablolarının gösterilmesi ve analizin kaydedilmesi
+- Kaydedilen analizin Geçmiş sayfasında ve özet sayılarda görünmesi
+- Yalnızca nesne analizi seçilince yüz modülünün çalışmaması
+- Bozuk dosyada hata mesajı gösterilmesi ve hiçbir şey kaydedilmemesi
+- Fotoğrafla eklenen kişinin analizde adıyla tanınması
+- Aynı yüzün ikinci kez, çok yüzlü fotoğrafın ise hiç kaydedilmemesi
+- Sonradan yüz örneği eklenen kişinin tanınması, pasif yapılan kişinin tanınmaması
+- Ekranda görülen sonuçların veritabanındakilerle aynı olması
+
+Kayıt için kullanılan tek yüzlü fotoğraf test sırasında depodaki görselden bellekte kırpılır; depoya yüz fotoğrafı eklenmez.
+
+python -m pytest tests/test_ui_end_to_end.py -v
 
 ## Proje Ekibi
 - Zeynep Cemre KELEŞ
