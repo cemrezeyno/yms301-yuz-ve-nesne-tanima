@@ -124,3 +124,20 @@ def test_enroll_person_saves_embedding(monkeypatch, tmp_path):
     assert known[0]["person_id"] == person_id
     assert known[0]["name"] == "Ayşe"
 
+
+def test_enroll_person_rejects_duplicate_face(monkeypatch, tmp_path):
+    from src.data import database as db
+
+    db_path = tmp_path / "t.db"
+    db.initialize_database(db_path)
+    face = FaceResult(box=(0, 0, 10, 10), name="x", confidence=0.9,
+                      landmarks=tuple(float(i) for i in range(10)))
+    vec = np.ones(128, dtype=np.float32)
+    monkeypatch.setattr(fm, "detect_faces", lambda image: [face])
+    monkeypatch.setattr(fm, "extract_embedding", lambda image, f: vec)
+    image = np.zeros((50, 50, 3), dtype=np.uint8)
+
+    fm.enroll_person("Ayşe", image, db_path=db_path)
+    with pytest.raises(ValueError):
+        fm.enroll_person("Ayşe 2", image, db_path=db_path)
+    assert len(db.get_known_face_embeddings(db_path)) == 1
