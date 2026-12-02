@@ -92,7 +92,9 @@ def load_image(image_path: str | Path) -> np.ndarray:
 def detect_faces(image: np.ndarray) -> list[FaceResult]:
     """BGR görseldeki yüzleri bulur. Kutular orijinal boyuta göredir."""
     if not isinstance(image, np.ndarray) or image.ndim != 3 or image.size == 0:
-        raise ValueError("Geçersiz görsel: dolu bir BGR numpy dizisi bekleniyor.")
+        raise ValueError(
+            "Geçersiz görsel: dolu bir BGR numpy dizisi bekleniyor."
+        )
 
     height, width = image.shape[:2]
     scale = min(1.0, TARGET_SIZE / max(height, width))
