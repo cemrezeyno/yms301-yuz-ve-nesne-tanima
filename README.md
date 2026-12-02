@@ -267,6 +267,25 @@ YuNet çok büyük görsellerde (örn. 2048 px) güven skorunu düşürüyor. Bu
 ### Veri güvenliği
 Yalnızca izni alınmış kişilerin görselleri kullanılır. Test fotoğrafları ve biyometrik veriler depoya eklenmez.
 
+## Web Uygulaması ve Ortak Analiz Akışı
+
+Uygulamayı başlatmak için proje ana klasöründe:
+
+streamlit run src/web/app.py
+
+Tarayıcıda açılan sayfada görsel yüklenir, kenar çubuğundan analiz türü (yüz, nesne veya ikisi) seçilir ve **Analiz et** düğmesine basılır. Sonuçta yüzlerin yeşil, nesnelerin turuncu kutuyla işaretlendiği görsel ve bulunan yüz / nesne tabloları gösterilir. Her analiz veritabanına kaydedilir.
+
+Arayüz modüllere doğrudan bağlanmaz; tüm akış `src/core/analysis.py` içindeki `run_analysis()` fonksiyonundadır:
+
+1. Seçilen türe göre `face_recognition.analyze()` ve/veya `object_detection.detect_objects()` çalıştırılır.
+2. Kutular `draw_faces()` ve `draw_objects()` ile görselin kopyasına çizilir.
+3. Sonuçlar `database.save_analysis()` ile tek işlemde kaydedilir.
+4. Bir modül hata verirse analiz `save_failed_analysis()` ile "başarısız" olarak kaydedilir ve kullanıcıya anlaşılır bir hata mesajı gösterilir.
+
+Akışın testleri model dosyası gerektirmez (modeller testte sahte fonksiyonlarla değiştirilir):
+
+python -m pytest tests/test_analysis.py -v
+
 ## Proje Ekibi
 - Zeynep Cemre KELEŞ
 - Melike KAYA

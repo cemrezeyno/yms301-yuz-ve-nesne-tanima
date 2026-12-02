@@ -208,3 +208,14 @@ def test_corrupt_image_is_logged(tmp_path, caplog):
             detect_objects(str(fake_image))
 
     assert "Bozuk görsel" in caplog.text
+
+
+def test_label_near_right_edge_stays_inside_image():
+    """Sağ kenardaki kutunun etiketi görselin dışına taşmamalı."""
+    image = np.full((100, 200, 3), 127, dtype=np.uint8)
+    near_edge = [{"label": "person", "confidence": 0.9,
+                  "box": [170.0, 40.0, 199.0, 99.0]}]
+    output = draw_objects(image, near_edge)
+
+    # Etiket sola kaydırıldığı için kutunun solundaki alan da boyanmalı
+    assert not np.array_equal(output[25:35, 120:150], image[25:35, 120:150])

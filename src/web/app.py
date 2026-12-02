@@ -1,8 +1,8 @@
 """Streamlit web arayüzü.
 
-İlk ekran: kullanıcı bir görsel yükler, görsel doğrulanır ve önizlenir,
-analiz türü seçilir. Yüz ve nesne modülleri hazır olduğunda "Analiz et"
-düğmesine bağlanacaktır.
+Kullanıcı bir görsel yükler, görsel doğrulanır ve önizlenir, analiz
+türü seçilir. "Analiz et" düğmesi src/core/analysis.py içindeki ortak
+analiz akışını çalıştırır; işaretli görsel ve sonuç tablosu gösterilir.
 
 Çalıştırma (proje kök dizininde):
     streamlit run src/web/app.py
@@ -10,10 +10,25 @@ düğmesine bağlanacaktır.
 
 import io
 import logging
+import sys
 from pathlib import Path
 
-import streamlit as st
-from PIL import Image, UnidentifiedImageError
+# "streamlit run src/web/app.py" komutu yalnızca src/web klasörünü
+# sys.path'e ekler; src paketini bulabilmek için proje kökü eklenir.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import streamlit as st  # noqa: E402
+from PIL import Image, UnidentifiedImageError  # noqa: E402
+
+from src.core.analysis import (  # noqa: E402
+    AnalysisError,
+    AnalysisOutput,
+    run_analysis,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,12 +148,65 @@ def render_analysis_page(analysis_type: str) -> None:
         logger.info(
             "Analiz istendi: %s (%s)", uploaded_file.name, analysis_type
         )
-        # TODO (5. hafta): yüz ve nesne modüllerini burada çağır,
-        # sonuçları çiz ve database.save_analysis() ile kaydet.
-        st.warning(
-            "Yüz ve nesne modülleri henüz bağlanmadı. "
-            "Analiz sonuçları ilerleyen haftalarda burada görünecek."
-        )
+        image_bgr = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+        try:
+            with st.spinner("Analiz ediliyor..."):
+                output = run_analysis(
+                    image_bgr, uploaded_file.name, analysis_type
+                )
+        except AnalysisError as error:
+            st.error(str(error))
+            return
+        render_results(output)
+
+
+def render_results(output: AnalysisOutput) -> None:
+    """İşaretli görseli ve bulunan yüz / nesne sonuçlarını gösterir."""
+    marked_rgb = cv2.cvtColor(output.marked_image, cv2.COLOR_BGR2RGB)
+    st.image(
+        marked_rgb,
+        caption="Analiz sonucu (yüzler yeşil, nesneler turuncu)",
+        use_container_width=True,
+    )
+
+    if output.analysis_type in ("face", "both"):
+        st.subheader(f"Yüzler ({len(output.faces)})")
+        if output.faces:
+            st.dataframe(
+                [
+                    {
+                        "Kişi": face.name,
+                        "Güven": round(face.confidence, 2),
+                        "Kutu (x1, y1, x2, y2)": str(face.box_xyxy()),
+                    }
+                    for face in output.faces
+                ],
+                use_container_width=True,
+            )
+        else:
+            st.info("Görselde yüz bulunamadı.")
+
+    if output.analysis_type in ("object", "both"):
+        st.subheader(f"Nesneler ({len(output.objects)})")
+        if output.objects:
+            st.dataframe(
+                [
+                    {
+                        "Nesne": item["label"],
+                        "Güven": round(item["confidence"], 2),
+                        "Kutu (x1, y1, x2, y2)": str(
+                            [round(value) for value in item["box"]]
+                        ),
+                    }
+                    for item in output.objects
+                ],
+                use_container_width=True,
+            )
+        else:
+            st.info("Görselde nesne bulunamadı.")
+
+    if output.analysis_id is not None:
+        st.success(f"Analiz kaydedildi (kayıt no: {output.analysis_id}).")
 
 
 def main() -> None:
