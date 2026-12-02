@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -43,7 +44,7 @@ class FaceResult:
         x, y, w, h = self.box
         return x, y, x + w, y + h
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         """database.save_analysis'in beklediği yüz sözlüğünü üretir."""
         return {
             "person_id": self.person_id,
