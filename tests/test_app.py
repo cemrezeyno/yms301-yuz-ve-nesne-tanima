@@ -300,6 +300,8 @@ def test_delete_person_requires_confirmation(db_path: Path) -> None:
     assert not at.exception
     assert db.get_person(person_id, db_path=db_path) is None
     assert "Henüz kayıtlı kişi yok" in at.info[0].value
+
+
 def test_add_person_from_form_without_photo(tmp_path) -> None:
     db_path = tmp_path / "t.db"
     db.initialize_database(db_path)
@@ -308,7 +310,9 @@ def test_add_person_from_form_without_photo(tmp_path) -> None:
     assert db.get_known_face_embeddings(db_path) == []
 
 
-def test_add_person_from_form_with_photo_enrolls(monkeypatch, tmp_path) -> None:
+def test_add_person_from_form_with_photo_enrolls(
+    monkeypatch, tmp_path
+) -> None:
     calls = {}
 
     def fake_enroll(name, bgr, db_path):
@@ -323,4 +327,3 @@ def test_add_person_from_form_with_photo_enrolls(monkeypatch, tmp_path) -> None:
     )
     assert result == 7
     assert calls["shape"] == (20, 30, 3)
-

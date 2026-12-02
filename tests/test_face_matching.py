@@ -1,8 +1,10 @@
 """face_matching modülü için birim testleri."""
 
 import numpy as np
+import pytest
 
 from src.core import face_matching as fm
+from src.core.face_recognition import FaceResult
 
 
 def test_cosine_similarity_identical_vectors():
@@ -49,10 +51,6 @@ def test_find_best_match_with_no_known_people():
 def test_recognizer_is_loaded_once():
     assert fm.get_recognizer() is fm.get_recognizer()
 
-import pytest
-
-from src.core.face_recognition import FaceResult
-
 
 def test_extract_embedding_requires_landmarks():
     face = FaceResult(box=(0, 0, 10, 10), name="x", confidence=0.9)
@@ -62,7 +60,9 @@ def test_extract_embedding_requires_landmarks():
 
 
 def test_identify_faces_without_known_people_returns_faces(monkeypatch):
-    face = FaceResult(box=(0, 0, 10, 10), name="Bilinmeyen kişi", confidence=0.9)
+    face = FaceResult(
+        box=(0, 0, 10, 10), name="Bilinmeyen kişi", confidence=0.9
+    )
     monkeypatch.setattr(fm, "detect_faces", lambda image: [face])
     result = fm.identify_faces(np.zeros((50, 50, 3), dtype=np.uint8), [])
     assert result == [face]
