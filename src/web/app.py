@@ -1,21 +1,31 @@
 """Streamlit web arayüzü.
 
-İlk ekran: kullanıcı bir görsel yükler, görsel doğrulanır ve önizlenir,
-analiz türü seçilir. Yüz ve nesne modülleri hazır olduğunda "Analiz et"
-düğmesine bağlanacaktır.
+Üç sayfadan oluşur:
+- Analiz: görsel yükleme, doğrulama, önizleme ve analiz türü seçimi
+- Geçmiş: veritabanındaki analizlerin listesi ve ayrıntıları
+- Kişiler: izinli kişilerin eklenmesi ve yönetimi
 
 Çalıştırma (proje kök dizininde):
-    streamlit run src/web/app.py
+    streamlit run main.py
 """
 
 import io
 import logging
+import os
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
+from src.data import database
+
 logger = logging.getLogger(__name__)
+
+# Testlerde geçici bir veritabanı kullanabilmek için yol ortam
+# değişkeniyle değiştirilebilir.
+DB_PATH_ENV = "YMS_DB_PATH"
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
     {"jpg", "jpeg", "png", "bmp", "webp"}
@@ -89,29 +99,103 @@ def load_image(data: bytes, filename: str) -> Image.Image:
 
 
 # --------------------------------------------------------------------------
-# Ekran parçaları
+# Yardımcılar (Streamlit'ten bağımsız, test edilebilir)
 # --------------------------------------------------------------------------
 
-def render_sidebar() -> str:
-    """Kenar çubuğunu çizer ve seçilen analiz türünü döndürür."""
-    st.sidebar.header("Ayarlar")
-    selected_label = st.sidebar.radio(
+ANALYSIS_TYPE_LABELS: dict[str, str] = {
+    value: label for label, value in ANALYSIS_OPTIONS.items()
+}
+STATUS_LABELS: dict[str, str] = {"success": "Başarılı", "failed": "Hatalı"}
+HISTORY_FILTERS: dict[str, str | None] = {"Tümü": None, **ANALYSIS_OPTIONS}
+
+
+def get_db_path() -> Path:
+    """Kullanılacak veritabanı dosyasının yolunu döndürür."""
+    return Path(os.environ.get(DB_PATH_ENV, database.DATABASE_PATH))
+
+
+def format_timestamp(value: str) -> str:
+    """Veritabanındaki UTC zamanı yerel saate çevirip okunur yazar.
+
+    Beklenmeyen bir biçim gelirse değeri olduğu gibi döndürür.
+    """
+    try:
+        utc_time = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=timezone.utc
+        )
+    except (TypeError, ValueError):
+        return str(value)
+    return utc_time.astimezone().strftime("%d.%m.%Y %H:%M")
+
+
+def history_rows(analyses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Analiz geçmişini ekrandaki tablo satırlarına çevirir."""
+    return [
+        {
+            "No": item["analysis_id"],
+            "Tarih": format_timestamp(item["created_at"]),
+            "Görsel": item["image_name"],
+            "Tür": ANALYSIS_TYPE_LABELS.get(
+                item["analysis_type"], item["analysis_type"]),
+            "Durum": STATUS_LABELS.get(item["status"], item["status"]),
+            "Yüz": item["face_count"],
+            "Nesne": item["object_count"],
+            "Hata": item["error_message"] or "",
+        }
+        for item in analyses
+    ]
+
+
+def person_rows(persons: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Kişi listesini ekrandaki tablo satırlarına çevirir."""
+    return [
+        {
+            "No": person["person_id"],
+            "Ad": person["name"],
+            "Durum": "Aktif" if person["is_active"] else "Pasif",
+            "Yüz örneği": "Var" if person["has_face_embedding"] else "Yok",
+            "Kayıt tarihi": format_timestamp(person["created_at"]),
+        }
+        for person in persons
+    ]
+
+
+@st.cache_resource(show_spinner=False)
+def _initialize_database_once(db_path: str) -> None:
+    """Veritabanını uygulama boyunca yalnızca bir kez hazırlar."""
+    database.initialize_database(Path(db_path))
+
+
+def ensure_database() -> bool:
+    """Veritabanını hazırlar; hata olursa ekranda gösterip False döner."""
+    try:
+        _initialize_database_once(str(get_db_path()))
+    except database.DatabaseError as error:
+        st.error(f"Veritabanı açılamadı: {error}")
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------
+# Analiz sayfası
+# --------------------------------------------------------------------------
+
+def render_analysis_page() -> None:
+    """Görsel yükleme, önizleme ve analiz düğmesini çizer."""
+    st.header("Analiz")
+    selected_label = st.radio(
         "Analiz türü",
         options=list(ANALYSIS_OPTIONS),
         index=2,
+        horizontal=True,
     )
-    st.sidebar.caption(
-        f"Desteklenen türler: {', '.join(sorted(ALLOWED_EXTENSIONS))}  \n"
-        f"En büyük dosya boyutu: {MAX_FILE_SIZE_MB} MB"
-    )
-    return ANALYSIS_OPTIONS[selected_label]
+    analysis_type = ANALYSIS_OPTIONS[selected_label]
 
-
-def render_analysis_page(analysis_type: str) -> None:
-    """Görsel yükleme, önizleme ve analiz düğmesini çizer."""
     uploaded_file = st.file_uploader(
         "Analiz edilecek görseli seçin",
         type=sorted(ALLOWED_EXTENSIONS),
+        help=(f"Desteklenen türler: {', '.join(sorted(ALLOWED_EXTENSIONS))}."
+              f" En fazla {MAX_FILE_SIZE_MB} MB."),
     )
     if uploaded_file is None:
         st.info("Başlamak için bir görsel yükleyin.")
@@ -136,27 +220,217 @@ def render_analysis_page(analysis_type: str) -> None:
         # TODO (5. hafta): yüz ve nesne modüllerini burada çağır,
         # sonuçları çiz ve database.save_analysis() ile kaydet.
         st.warning(
-            "Yüz ve nesne modülleri henüz bağlanmadı. "
-            "Analiz sonuçları ilerleyen haftalarda burada görünecek."
+            "Yüz ve nesne modülleri henüz bağlanmadı. Bağlandığında "
+            "analiz sonuçları burada görünecek ve Geçmiş sayfasına "
+            "kaydedilecek."
         )
 
 
-def main() -> None:
-    """Uygulamanın giriş noktası."""
-    st.set_page_config(page_title="Yüz ve Nesne Tanıma", layout="centered")
-    st.title("Yüz ve Nesne Tanıma Sistemi")
-    st.write(
-        "Bir görsel yükleyin ve analiz türünü seçin. "
-        "Sistem görseldeki yüzleri ve nesneleri tespit eder."
+# --------------------------------------------------------------------------
+# Geçmiş sayfası
+# --------------------------------------------------------------------------
+
+def render_history_page() -> None:
+    """Analiz geçmişini, seçilen analizin ayrıntılarını ve silmeyi çizer."""
+    st.header("Analiz geçmişi")
+    db_path = get_db_path()
+
+    filter_col, limit_col = st.columns([2, 1])
+    filter_label = filter_col.selectbox("Tür", options=list(HISTORY_FILTERS))
+    limit = limit_col.number_input(
+        "Gösterilecek kayıt", min_value=10, max_value=500, value=50, step=10
     )
 
-    analysis_type = render_sidebar()
-    render_analysis_page(analysis_type)
+    analysis_type = HISTORY_FILTERS[filter_label]
+    try:
+        analyses = database.get_analysis_history(
+            limit=int(limit),
+            analysis_type=analysis_type,  # type: ignore[arg-type]
+            db_path=db_path,
+        )
+    except database.DatabaseError as error:
+        st.error(f"Geçmiş okunamadı: {error}")
+        return
+
+    if not analyses:
+        st.info("Henüz kayıtlı analiz yok.")
+        return
+
+    st.dataframe(history_rows(analyses), hide_index=True,
+                 use_container_width=True)
+
+    options = {
+        f"#{item['analysis_id']} – {item['image_name']}": item["analysis_id"]
+        for item in analyses
+    }
+    selected = st.selectbox("Ayrıntısını görmek istediğiniz analiz",
+                            options=list(options))
+    _render_analysis_details(options[selected], db_path)
 
 
-if __name__ == "__main__":
+def _render_analysis_details(analysis_id: int, db_path: Path) -> None:
+    try:
+        details = database.get_analysis_details(analysis_id, db_path=db_path)
+    except database.DatabaseError as error:
+        st.error(f"Analiz okunamadı: {error}")
+        return
+    if details is None:
+        st.warning("Analiz bulunamadı. Silinmiş olabilir.")
+        return
+
+    if details["status"] == "failed":
+        st.error(f"Analiz başarısız: {details['error_message']}")
+
+    if details["faces"]:
+        st.subheader(f"Yüzler ({len(details['faces'])})")
+        st.dataframe(
+            [
+                {"Kişi": face["person_name"],
+                 "Güven": face["confidence"],
+                 "Kutu (x1, y1, x2, y2)":
+                     f"{face['x1']}, {face['y1']}, {face['x2']}, {face['y2']}"}
+                for face in details["faces"]
+            ],
+            hide_index=True, use_container_width=True,
+        )
+    if details["objects"]:
+        st.subheader(f"Nesneler ({len(details['objects'])})")
+        st.dataframe(
+            [
+                {"Etiket": obj["label"],
+                 "Güven": round(obj["confidence"], 3),
+                 "Kutu (x1, y1, x2, y2)":
+                     f"{obj['x1']}, {obj['y1']}, {obj['x2']}, {obj['y2']}"}
+                for obj in details["objects"]
+            ],
+            hide_index=True, use_container_width=True,
+        )
+    if (details["status"] == "success" and not details["faces"]
+            and not details["objects"]):
+        st.info("Bu analizde yüz veya nesne bulunmadı.")
+
+    confirm = st.checkbox("Bu analizi silmek istediğimi onaylıyorum",
+                          key=f"confirm_delete_analysis_{analysis_id}")
+    if st.button("Analizi sil", disabled=not confirm,
+                 key=f"delete_analysis_{analysis_id}"):
+        try:
+            database.delete_analysis(analysis_id, db_path=db_path)
+        except database.DatabaseError as error:
+            st.error(f"Analiz silinemedi: {error}")
+            return
+        st.toast("Analiz silindi.")
+        st.rerun()
+
+
+# --------------------------------------------------------------------------
+# Kişiler sayfası
+# --------------------------------------------------------------------------
+
+def render_persons_page() -> None:
+    """Kişi ekleme formunu, kişi listesini ve yönetim düğmelerini çizer."""
+    st.header("Kayıtlı kişiler")
+    db_path = get_db_path()
+    _render_add_person_form(db_path)
+
+    try:
+        persons = database.list_persons(only_active=False, db_path=db_path)
+    except database.DatabaseError as error:
+        st.error(f"Kişiler okunamadı: {error}")
+        return
+
+    if not persons:
+        st.info("Henüz kayıtlı kişi yok.")
+        return
+
+    st.dataframe(person_rows(persons), hide_index=True,
+                 use_container_width=True)
+    _render_person_actions(persons, db_path)
+
+
+def _render_add_person_form(db_path: Path) -> None:
+    with st.form("add_person", clear_on_submit=True):
+        st.subheader("Yeni kişi ekle")
+        name = st.text_input("Ad Soyad")
+        consent = st.checkbox(
+            "Bu kişiden yüz tanıma için açık izin alındı."
+        )
+        submitted = st.form_submit_button("Kişiyi ekle")
+
+    if not submitted:
+        return
+    if not consent:
+        st.error("İzin alınmadan kişi eklenemez.")
+        return
+    try:
+        database.add_person(name, db_path=db_path)
+    except ValueError as error:
+        st.error(str(error))
+        return
+    except database.DatabaseError as error:
+        st.error(f"Kişi eklenemedi: {error}")
+        return
+    st.success(f"{name.strip()} eklendi.")
+    st.caption("Yüz örneği, yüz tanıma modülü bağlandığında eklenecek.")
+
+
+def _render_person_actions(persons: list[dict[str, Any]],
+                           db_path: Path) -> None:
+    st.subheader("Kişi işlemleri")
+    options = {
+        f"#{person['person_id']} – {person['name']}": person
+        for person in persons
+    }
+    person = options[st.selectbox("Kişi", options=list(options))]
+    person_id = person["person_id"]
+
+    toggle_col, clear_col = st.columns(2)
+    toggle_label = "Pasif yap" if person["is_active"] else "Aktif yap"
+    try:
+        if toggle_col.button(toggle_label, key=f"toggle_{person_id}"):
+            database.set_person_active(
+                person_id, not person["is_active"], db_path=db_path)
+            st.rerun()
+        if clear_col.button(
+            "Yüz örneğini sil",
+            key=f"clear_{person_id}",
+            disabled=not person["has_face_embedding"],
+        ):
+            database.clear_face_embedding(person_id, db_path=db_path)
+            st.rerun()
+
+        confirm = st.checkbox(
+            "Bu kişiyi ve yüz örneğini kalıcı olarak silmek istiyorum",
+            key=f"confirm_delete_person_{person_id}",
+        )
+        if st.button("Kişiyi sil", disabled=not confirm,
+                     key=f"delete_person_{person_id}"):
+            database.delete_person(person_id, db_path=db_path)
+            st.rerun()
+    except database.DatabaseError as error:
+        st.error(f"İşlem yapılamadı: {error}")
+
+
+# --------------------------------------------------------------------------
+# Giriş noktası
+# --------------------------------------------------------------------------
+
+PAGES = {
+    "Analiz": render_analysis_page,
+    "Geçmiş": render_history_page,
+    "Kişiler": render_persons_page,
+}
+
+
+def main() -> None:
+    """Uygulamayı başlatır: veritabanını hazırlar ve sayfayı çizer."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    main()
+    st.set_page_config(page_title="Yüz ve Nesne Tanıma", layout="centered")
+    st.title("Yüz ve Nesne Tanıma Sistemi")
+
+    page = st.sidebar.radio("Sayfa", options=list(PAGES))
+    if not ensure_database():
+        return
+    PAGES[page]()
