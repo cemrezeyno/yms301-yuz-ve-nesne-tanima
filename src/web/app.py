@@ -1,19 +1,28 @@
 """Streamlit web arayüzü.
 
 İlk ekran: kullanıcı bir görsel yükler, görsel doğrulanır ve önizlenir,
-analiz türü seçilir. Yüz ve nesne modülleri hazır olduğunda "Analiz et"
-düğmesine bağlanacaktır.
+analiz türü seçilir. "Analiz et" düğmesi yüz modülüne bağlıdır; nesne
+modülü hazır olduğunda buraya eklenecektir. "Kişi kaydı" sekmesi
+fotoğraftan kişi ekler.
 
 Çalıştırma (proje kök dizininde):
     streamlit run src/web/app.py
 """
 
-import io
-import logging
+import sys
 from pathlib import Path
 
-import streamlit as st
-from PIL import Image, UnidentifiedImageError
+# streamlit run, proje kökünü arama yoluna eklemez; "src" paketinin
+# bulunabilmesi için kök dizin buradan eklenir.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import io  # noqa: E402
+import logging  # noqa: E402
+
+import streamlit as st  # noqa: E402
+from PIL import Image, UnidentifiedImageError  # noqa: E402
+
+from src.web.face_flow import register_person, run_face_analysis  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -133,12 +142,43 @@ def render_analysis_page(analysis_type: str) -> None:
         logger.info(
             "Analiz istendi: %s (%s)", uploaded_file.name, analysis_type
         )
-        # TODO (5. hafta): yüz ve nesne modüllerini burada çağır,
-        # sonuçları çiz ve database.save_analysis() ile kaydet.
-        st.warning(
-            "Yüz ve nesne modülleri henüz bağlanmadı. "
-            "Analiz sonuçları ilerleyen haftalarda burada görünecek."
-        )
+        if analysis_type in ("face", "both"):
+            try:
+                drawn, results = run_face_analysis(image, uploaded_file.name)
+            except Exception as error:
+                st.error(f"Yüz analizi başarısız: {error}")
+            else:
+                st.image(drawn, caption="Yüz sonuçları",
+                         use_container_width=True)
+                if not results:
+                    st.info("Görselde yüz bulunamadı.")
+                for face in results:
+                    st.write(f"{face.name} (güven: {face.confidence:.2f})")
+        if analysis_type in ("object", "both"):
+            # TODO: nesne modülü (Nazar) buraya bağlanacak.
+            st.warning("Nesne modülü henüz bağlanmadı.")
+
+
+def render_register_page() -> None:
+    """Fotoğraftan kişi kaydı (yalnızca embedding saklanır)."""
+    st.write(
+        "Yalnızca izni alınmış kişileri kaydedin. "
+        "Fotoğraf saklanmaz, yalnızca yüz embedding'i kaydedilir."
+    )
+    name = st.text_input("Kişi adı")
+    uploaded = st.file_uploader(
+        "Tek yüzlü fotoğraf",
+        type=sorted(ALLOWED_EXTENSIONS),
+        key="register_upload",
+    )
+    if st.button("Kaydet") and uploaded is not None:
+        try:
+            image = load_image(uploaded.getvalue(), uploaded.name)
+            person_id = register_person(name, image)
+        except (ImageValidationError, ValueError) as error:
+            st.error(str(error))
+        else:
+            st.success(f"Kişi kaydedildi (id={person_id}).")
 
 
 def main() -> None:
@@ -151,7 +191,11 @@ def main() -> None:
     )
 
     analysis_type = render_sidebar()
-    render_analysis_page(analysis_type)
+    analysis_tab, register_tab = st.tabs(["Analiz", "Kişi kaydı"])
+    with analysis_tab:
+        render_analysis_page(analysis_type)
+    with register_tab:
+        render_register_page()
 
 
 if __name__ == "__main__":

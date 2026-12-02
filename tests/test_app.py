@@ -105,7 +105,8 @@ def test_app_offers_three_analysis_types() -> None:
 def test_app_asks_for_upload_first() -> None:
     at = AppTest.from_file(APP_FILE).run()
     assert "görsel yükleyin" in at.info[0].value
-    assert len(at.button) == 0  # görsel yokken "Analiz et" görünmez
+    # görsel yokken "Analiz et" görünmez ("Kişi kaydı" sekmesinde Kaydet var)
+    assert all(b.label != "Analiz et" for b in at.button)
 
 
 def test_changing_analysis_type_keeps_app_running() -> None:
