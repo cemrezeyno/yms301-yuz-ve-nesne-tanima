@@ -7,7 +7,7 @@ model dosyası olmadan hızlıca çalışır. Veritabanı geçici bir dosyadır.
 import numpy as np
 import pytest
 
-from src.core import analysis, face_recognition, object_detection
+from src.core import analysis, face_matching, face_recognition, object_detection
 from src.core.face_recognition import FaceResult
 from src.data import database
 
@@ -37,7 +37,7 @@ def calls(monkeypatch):
     """Modelleri sahte fonksiyonlarla değiştirir, çağrıları sayar."""
     counter = {"faces": 0, "objects": 0}
 
-    def fake_faces(img):
+    def fake_faces(img, known=None):
         counter["faces"] += 1
         return list(FAKE_FACES)
 
@@ -45,7 +45,7 @@ def calls(monkeypatch):
         counter["objects"] += 1
         return [dict(item) for item in FAKE_OBJECTS]
 
-    monkeypatch.setattr(face_recognition, "analyze", fake_faces)
+    monkeypatch.setattr(face_matching, "identify_faces", fake_faces)
     monkeypatch.setattr(object_detection, "detect_objects", fake_objects)
     return counter
 
@@ -107,7 +107,7 @@ def test_marked_image_is_drawn_and_original_unchanged(image, db_path, calls):
 
 
 def test_no_results_returns_copy(image, db_path, monkeypatch):
-    monkeypatch.setattr(face_recognition, "analyze", lambda img: [])
+    monkeypatch.setattr(face_matching, "identify_faces", lambda img, known=None: [])
     monkeypatch.setattr(
         object_detection, "detect_objects", lambda img, conf=0.25: []
     )

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from src.core import face_recognition, object_detection
+from src.core import face_matching, face_recognition, object_detection
 from src.data import database
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,13 @@ def run_analysis(
         database.initialize_database(db_path)
 
     try:
-        faces = face_recognition.analyze(image_bgr) if run_faces else []
+        faces = (
+            face_matching.identify_faces(
+                image_bgr, database.get_known_face_embeddings(db_path)
+            )
+            if run_faces
+            else []
+        )
         objects = (
             object_detection.detect_objects(image_bgr, min_confidence)
             if run_objects
