@@ -1,4 +1,5 @@
 ultralytics
+torch<2.16  # 2.16.0 DLL'i Windows Akilli Uygulama Denetimi'nde engelleniyor
 opencv-python<5
 numpy
 streamlit>=1.40
