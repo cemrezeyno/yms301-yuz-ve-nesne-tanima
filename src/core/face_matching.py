@@ -31,7 +31,7 @@ _recognizer: cv2.FaceRecognizerSF | None = None
 
 
 def get_recognizer() -> cv2.FaceRecognizerSF:
-    """SFace modelini yalnızca ilk çağrıda yükler."""
+    """Yüz tanıma modelini (SFace) yalnızca ilk çağrıda yükler."""
     global _recognizer
 
     if _recognizer is None:
